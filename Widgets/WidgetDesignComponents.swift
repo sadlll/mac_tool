@@ -33,6 +33,15 @@ struct CursorWidgetConfigurationIntent: WidgetConfigurationIntent {
     var style: WidgetDisplayStyle
 }
 
+/// Gemini 小组件样式配置意图。
+struct GeminiWidgetConfigurationIntent: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Gemini 小组件样式"
+    static let description: IntentDescription? = IntentDescription("切换圆环样式或 Codex 风格条形样式。")
+
+    @Parameter(title: "展示样式", default: .ring)
+    var style: WidgetDisplayStyle
+}
+
 /// 统一的小组件视觉辅助与格式化工具。
 enum WidgetStyleHelper {
     /// 各服务对应的系统图标名。
