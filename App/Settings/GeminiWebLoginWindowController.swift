@@ -21,10 +21,13 @@ final class GeminiWebLoginWindowController: NSObject {
     private var onRefreshCompleted: (() -> Void)?
 
     private var window: NSWindow?
+    private var statusBar: GeminiWebLoginStatusBar?
     private var webView: WKWebView?
     private var websiteDataStore: WKWebsiteDataStore?
     private var urlObservation: NSKeyValueObservation?
+    private var progressObservation: NSKeyValueObservation?
     private var inspectionTask: Task<Void, Never>?
+    private var usageCookiePollTask: Task<Void, Never>?
     private var activeAttemptID: UUID?
     private var needsReinspection = false
     private var hasFinished = false
@@ -57,13 +60,25 @@ final class GeminiWebLoginWindowController: NSObject {
         }
 
         let dataStore = WKWebsiteDataStore.nonPersistent()
-        let webView = makeWebView(dataStore: dataStore)
-        let window = makeLoginWindow(contentView: webView)
+        let webView = GeminiWebLoginStatusBar.makeLoginWebView(
+            dataStore: dataStore,
+            navigationDelegate: self,
+            uiDelegate: self
+        )
+        let statusBar = GeminiWebLoginStatusBar { [weak self] in
+            self?.reloadLoginPage()
+        }
+        statusBar.showLoading(message: String(localized: "正在加载 Google 登录页…"), progress: 0.1)
+        let window = GeminiWebLoginStatusBar.makeLoginWindow(
+            contentView: statusBar.wrapWebView(webView),
+            delegate: self
+        )
 
         websiteDataStore = dataStore
+        self.statusBar = statusBar
         self.webView = webView
         self.window = window
-        observeSPAURLChanges(on: webView)
+        observeWebViewState(on: webView)
 
         Self.logger.info("按需打开 Gemini 原生网页登录窗口")
         NSApp.activate()
@@ -89,45 +104,15 @@ final class GeminiWebLoginWindowController: NSObject {
         finishAndTeardown(outcome: .cancelled, closeWindow: true)
     }
 
-    private func makeWebView(dataStore: WKWebsiteDataStore) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = dataStore
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 720), configuration: configuration)
-        webView.customUserAgent = GeminiWebSessionDefaults.browserUserAgent
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        webView.autoresizingMask = [.width, .height]
-        return webView
-    }
-
-    private func makeLoginWindow(contentView: NSView) -> NSWindow {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = String(localized: "登录 Gemini")
-        window.minSize = NSSize(width: 640, height: 520)
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.contentView = contentView
-        window.center()
-        return window
-    }
-
-    private func observeSPAURLChanges(on webView: WKWebView) {
-        // 仅在页面停止加载后检查 SPA URL 变化，避免在 /usage 响应提交 Cookie 前提前抓取。
-        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] observedWebView, _ in
-            Task { @MainActor [weak self, weak observedWebView] in
-                guard let self, let observedWebView, !observedWebView.isLoading else {
-                    return
-                }
-                scheduleNavigationInspection(requireNotLoading: true)
-            }
+    private func reloadLoginPage() {
+        guard !hasFinished,
+              let webView,
+              let targetURL = webView.url ?? GeminiWebLoginCoordinator.loginURL
+        else {
+            return
         }
+        statusBar?.showLoading(message: String(localized: "正在加载 Google 登录页…"), progress: 0.1)
+        webView.load(URLRequest(url: targetURL))
     }
 
     private func cancelActiveAttemptIfNeeded() {
@@ -140,10 +125,9 @@ final class GeminiWebLoginWindowController: NSObject {
         }
     }
 
-    private func scheduleNavigationInspection(requireNotLoading: Bool) {
+    private func scheduleNavigationInspection() {
         guard !hasFinished,
               let webView,
-              !requireNotLoading || !webView.isLoading,
               let attemptID = activeAttemptID,
               let currentURL = webView.url,
               GeminiWebLoginCoordinator.isLoggedInUsageURL(currentURL),
@@ -165,7 +149,7 @@ final class GeminiWebLoginWindowController: NSObject {
                 self.inspectionTask = nil
                 if self.needsReinspection, !self.hasFinished {
                     self.needsReinspection = false
-                    self.scheduleNavigationInspection(requireNotLoading: true)
+                    self.scheduleNavigationInspection()
                 }
             }
             await performInspection(attemptID: attemptID, url: currentURL, dataStore: dataStore)
@@ -216,8 +200,14 @@ final class GeminiWebLoginWindowController: NSObject {
 
         urlObservation?.invalidate()
         urlObservation = nil
+        progressObservation?.invalidate()
+        progressObservation = nil
         inspectionTask?.cancel()
         inspectionTask = nil
+        usageCookiePollTask?.cancel()
+        usageCookiePollTask = nil
+        statusBar?.teardown()
+        statusBar = nil
 
         if let webView {
             webView.stopLoading()
@@ -252,6 +242,69 @@ final class GeminiWebLoginWindowController: NSObject {
     }
 }
 
+private extension GeminiWebLoginWindowController {
+    func observeWebViewState(on webView: WKWebView) {
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] observedWebView, _ in
+            Task { @MainActor [weak self, weak observedWebView] in
+                guard let self, let observedWebView else {
+                    return
+                }
+                handleURLChange(observedWebView.url)
+            }
+        }
+        progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] observedWebView, _ in
+            Task { @MainActor [weak self, weak observedWebView] in
+                guard let self, let observedWebView, !hasFinished else {
+                    return
+                }
+                statusBar?.updateProgress(observedWebView.estimatedProgress)
+            }
+        }
+    }
+
+    func handleURLChange(_ url: URL?) {
+        guard !hasFinished else {
+            return
+        }
+        if GeminiWebLoginCoordinator.isLoggedInUsageURL(url) {
+            statusBar?.showLoading(
+                message: String(localized: "正在完成登录并同步额度…"),
+                progress: webView?.estimatedProgress ?? 0.5
+            )
+            scheduleNavigationInspection()
+            startUsageCookiePollingIfNeeded()
+        } else {
+            usageCookiePollTask?.cancel()
+            usageCookiePollTask = nil
+        }
+    }
+
+    func startUsageCookiePollingIfNeeded() {
+        guard !hasFinished, usageCookiePollTask == nil else {
+            return
+        }
+        // 登录成功跳回 /usage 后，慢静态资源可能延缓 didFinish；按短周期轮询 Cookie 即可立即保存并销毁窗口。
+        usageCookiePollTask = Task { @MainActor [weak self] in
+            defer { self?.usageCookiePollTask = nil }
+            for _ in 0 ..< 60 {
+                guard let self,
+                      !Task.isCancelled,
+                      !hasFinished,
+                      GeminiWebLoginCoordinator.isLoggedInUsageURL(webView?.url)
+                else {
+                    return
+                }
+                scheduleNavigationInspection()
+                do {
+                    try await Task.sleep(for: .milliseconds(350))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+}
+
 extension GeminiWebLoginWindowController: NSWindowDelegate {
     func windowWillClose(_: Notification) {
         guard !hasFinished else {
@@ -281,8 +334,43 @@ extension GeminiWebLoginWindowController: WKNavigationDelegate {
         }
     }
 
-    func webView(_: WKWebView, didFinish _: WKNavigation?) {
-        scheduleNavigationInspection(requireNotLoading: false)
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation _: WKNavigation?) {
+        guard !hasFinished else {
+            return
+        }
+        let message = GeminiWebLoginCoordinator.isLoggedInUsageURL(webView.url)
+            ? String(localized: "正在完成登录并同步额度…")
+            : String(localized: "正在加载 Google 登录页…")
+        statusBar?.showLoading(message: message, progress: max(webView.estimatedProgress, 0.1))
+    }
+
+    func webView(_ webView: WKWebView, didCommit _: WKNavigation?) {
+        handleURLChange(webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didFinish _: WKNavigation?) {
+        if GeminiWebLoginCoordinator.isLoggedInUsageURL(webView.url) {
+            scheduleNavigationInspection()
+            startUsageCookiePollingIfNeeded()
+        } else {
+            statusBar?.hideStatus()
+        }
+    }
+
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation?, withError error: any Error) {
+        handleNavigationError(error)
+    }
+
+    func webView(_: WKWebView, didFail _: WKNavigation?, withError error: any Error) {
+        handleNavigationError(error)
+    }
+
+    private func handleNavigationError(_ error: any Error) {
+        guard !hasFinished, !GeminiWebLoginCoordinator.shouldIgnoreNavigationError(error) else {
+            return
+        }
+        Self.logger.warning("Gemini 登录页面加载失败：\(error.localizedDescription, privacy: .public)")
+        statusBar?.showError(String(localized: "页面加载失败：\(error.localizedDescription)"))
     }
 }
 

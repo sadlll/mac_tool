@@ -38,8 +38,13 @@ public enum GeminiWebLoginOutcome: Equatable, Sendable {
 /// 4. 通过唯一 `attemptID` 隔离每次登录尝试，防止旧窗口延迟取消误伤新打开的登录流程；
 /// 5. 复用同一套会话写入与退出清理流程供手动导入 Cookie 与退出登录调用。
 public actor GeminiWebLoginCoordinator {
-    /// 网页登录入口地址（直接进入用量页，未登录时由 Google 自动跳转至 `accounts.google.com`）。
-    public static let loginURL = GeminiWebSessionDefaults.usageURL
+    /// 网页登录入口地址。
+    ///
+    /// 直接进入 Google `ServiceLogin` 并在登录完成后跳回 `https://gemini.google.com/usage`；
+    /// 避免未登录时直访 `/usage` 流式下载近 1 MB 未登录壳页却不自动跳转登录页导致的长时间白屏。
+    public static let loginURL = URL(
+        string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fusage"
+    )
 
     /// 标准 macOS Safari 桌面端 User-Agent。
     public static let browserUserAgent = GeminiWebSessionDefaults.browserUserAgent
@@ -143,6 +148,19 @@ public actor GeminiWebLoginCoordinator {
         activeAttemptID = nil
         try sessionStore.clearSession()
         await onClearGeminiState()
+    }
+
+    /// 判断导航错误是否属于重定向或白名单拦截导致的良性取消（无需向用户展示加载失败横幅）。
+    public static func shouldIgnoreNavigationError(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
+            return true
+        }
+        // WebKitErrorFrameLoadInterruptedByPolicyChange (102)
+        if nsError.domain == "WebKitErrorDomain", nsError.code == 102 {
+            return true
+        }
+        return false
     }
 
     /// 判断按需登录窗口中的导航或弹窗 URL 是否在允许的 Google / Gemini 认证白名单内。
