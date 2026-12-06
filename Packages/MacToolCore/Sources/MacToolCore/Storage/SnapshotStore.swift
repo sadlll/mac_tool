@@ -115,6 +115,11 @@ public struct ReadOnlySnapshotReader: Sendable {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(UsageSnapshot.self, from: data)
+        guard let snapshot = try? decoder.decode(UsageSnapshot.self, from: data),
+              snapshot.provider == provider
+        else {
+            return nil
+        }
+        return snapshot
     }
 }

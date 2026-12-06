@@ -20,6 +20,7 @@ final class AppModel {
         "CodexQuotaWidgetV2",
         "AntigravityQuotaWidget",
         "CursorQuotaWidgetV2",
+        "GeminiQuotaWidgetV1",
     ]
 
     /// 调度器发布的最新状态。

@@ -109,10 +109,17 @@ targets:
     sources:
       - App/Update/WidgetUpgradeRecovery.swift
       - Widgets/WidgetResetSchedule.swift
+      - Widgets/WidgetDesignComponents.swift
+      - Widgets/ProviderQuotaEntry.swift
       - Tests/WidgetUpgradeTests
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - package: MacToolCore
+      - sdk: AppIntents.framework
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
 
 schemes:
   mac_tool:
