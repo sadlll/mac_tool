@@ -19,6 +19,7 @@ final class AppModel {
 
     let settings: SettingsStore
     let updater: UpdateController
+    private let geminiSessionStore: any GeminiSessionStore
     private let powerMonitor = WorkspacePowerMonitor()
     private let notificationService = QuotaNotificationService()
     private var scheduler: UsageScheduler?
@@ -26,10 +27,12 @@ final class AppModel {
 
     init(
         settings: SettingsStore = SettingsStore(),
-        updater: UpdateController = UpdateController()
+        updater: UpdateController = UpdateController(),
+        geminiSessionStore: any GeminiSessionStore = KeychainGeminiSessionStore()
     ) {
         self.settings = settings
         self.updater = updater
+        self.geminiSessionStore = geminiSessionStore
     }
 
     /// 启动调度器与系统电源/锁屏监听（幂等，仅首次生效）。
@@ -51,7 +54,12 @@ final class AppModel {
         let widgetKinds = Self.widgetKinds
 
         let scheduler = UsageScheduler(
-            providers: [CodexProvider(), CursorProvider(), AntigravityProvider()],
+            providers: [
+                CodexProvider(),
+                AntigravityProvider(),
+                CursorProvider(),
+                GeminiProvider(sessionStore: geminiSessionStore),
+            ],
             store: store,
             refreshInterval: settings.refreshInterval,
             alertSettings: settings.alertSettings,
@@ -106,6 +114,18 @@ final class AppModel {
             await notificationService.requestAuthorizationIfNeeded()
         }
         await scheduler?.updateAlertSettings(alertSettings)
+    }
+
+    /// 导入 Gemini 网页会话 Cookie 并立即刷新 Gemini 额度。
+    func importGeminiCookie(_ rawInput: String) async throws {
+        try geminiSessionStore.saveCookieHeader(rawInput)
+        await scheduler?.refreshProvider(.gemini)
+    }
+
+    /// 退出 Gemini 登录：清除自管钥匙串会话并清理运行时状态与共享快照。
+    func signOutGemini() async throws {
+        try geminiSessionStore.clearSession()
+        await scheduler?.clearProviderState(for: .gemini)
     }
 }
 
@@ -226,7 +246,7 @@ private struct ProviderStatusRow: View {
             if let refreshIssue {
                 Text(refreshIssue)
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(isCalmMissingGemini ? Color.secondary : Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -248,17 +268,30 @@ private struct ProviderStatusRow: View {
                         )
                     }
                 }
+                if provider == .gemini, let summary = snapshot.billingSummary, !summary.isEmpty {
+                    Text(summary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
+    }
+
+    private var isCalmMissingGemini: Bool {
+        provider == .gemini && runtimeState?.credentialStatus == .missing
     }
 
     private var refreshIssue: LocalizedStringKey? {
         switch runtimeState?.credentialStatus {
         case .missing:
-            return "未检测到凭据"
+            return provider == .gemini ? "未登录 Gemini" : "未检测到凭据"
         case .invalid:
-            return "凭据无效，请在原工具中重新登录"
+            return provider == .gemini ? "Gemini 会话无效，请在设置中重新导入" : "凭据无效，请在原工具中重新登录"
         case .available:
+            if provider == .gemini, runtimeState?.lastError == .unauthorized {
+                return "登录已过期，请在设置中重新登录"
+            }
             guard let message = runtimeState?.lastErrorMessage else {
                 return nil
             }

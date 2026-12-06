@@ -44,6 +44,8 @@ enum WidgetStyleHelper {
             "sparkles"
         case .cursor:
             "cursorarrow.rays"
+        case .gemini:
+            "sparkle"
         }
     }
 

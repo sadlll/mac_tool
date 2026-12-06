@@ -14,9 +14,9 @@
 
 几个目标冲突时，按以下顺序取舍：
 
-1. **安全**：凭据只读、只在内存中使用、不落盘、不外传
+1. **安全**：Codex / Antigravity / Cursor 凭据严格只读；Gemini 仅在 `mac_tool` 自管钥匙串保存网页会话（ADR 0007）；所有凭据只在内存中使用、不写入日志与共享缓存、不外传
 2. **低资源占用**：空闲时 CPU 接近 0%，常驻内存小于 50 MB
-3. **精简**：只支持 Codex、Antigravity、Cursor 三个服务，不接受新增其他服务的 PR
+3. **精简**：只支持 Codex、Antigravity、Cursor、Gemini 四个服务，不接受新增其他服务的 PR
 4. **可维护**：Provider 之间相互隔离，核心逻辑可以单独测试
 
 ## 技术约束
@@ -35,8 +35,8 @@ Widgets/                    # Widget Extension：只负责渲染
 Packages/MacToolCore/
   Sources/MacToolCore/
     Models/                 # UsageSnapshot 等可 Codable 的值类型
-    Providers/              # CodexProvider / CursorProvider / AntigravityProvider
-    Credentials/            # 各工具本地凭据的只读读取器
+    Providers/              # CodexProvider / CursorProvider / AntigravityProvider / GeminiProvider
+    Credentials/            # 各工具本地凭据只读读取器与 Gemini 自管会话存储
     Storage/                # App Group 共享缓存读写
   Tests/MacToolCoreTests/   # 单元测试与 Fixtures
 Resources/                  # 资源、Localizable.xcstrings
@@ -87,13 +87,13 @@ public protocol UsageProvider: Sendable {
 
 ### 凭据与隐私（红线）
 
-- 只读：**禁止**写入、修改、刷新或删除其他工具的凭据文件或数据库
+- 只读：**禁止**写入、修改、刷新或删除其他工具的凭据文件或数据库（Gemini 仅允许读写 `mac_tool` 自管 Keychain 项，遵循 ADR 0007）
   - 读取 SQLite（如 Cursor 的 `state.vscdb`）时必须用只读模式打开（`SQLITE_OPEN_READONLY`）
-- 凭据只存在内存中，**禁止**写入日志、缓存、`UserDefaults` 或共享容器
-- 日志使用 `os.Logger`，涉及 token、邮箱等敏感字段时用 `privacy: .private`
+- 凭据只存在内存中（或 Gemini 自管 Keychain），**禁止**写入日志、快照缓存、`UserDefaults` 或共享容器
+- 日志使用 `os.Logger`，涉及 token、Cookie、邮箱等敏感字段时用 `privacy: .private`
 - **禁止**添加任何遥测、统计或崩溃上报 SDK
 - 网络请求只能发往以下域名：
-  - 各服务的官方域名（只能用对应 Provider 自己的域名）
+  - 各服务的官方域名（只能用对应 Provider 自己的域名；Gemini 后台轮询仅限 `gemini.google.com`）
   - 自动更新：`github.com`、`objects.githubusercontent.com`（appcast 和安装包）
 
 ### 资源占用

@@ -11,7 +11,10 @@ public final class EphemeralHTTPClient: HTTPClient {
     private let session: URLSession
 
     /// 创建 ephemeral HTTP 客户端。
-    public init(timeoutInterval: TimeInterval = 15) {
+    /// - Parameters:
+    ///   - timeoutInterval: 请求与资源超时时间（秒）。
+    ///   - allowsCrossHostRedirects: 是否允许自动跟随跨域名重定向；设为 `false` 可防止轮询静默跳转到外部登录域。
+    public init(timeoutInterval: TimeInterval = 15, allowsCrossHostRedirects: Bool = true) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
@@ -19,7 +22,19 @@ public final class EphemeralHTTPClient: HTTPClient {
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = timeoutInterval
         configuration.timeoutIntervalForResource = timeoutInterval
-        session = URLSession(configuration: configuration)
+        if allowsCrossHostRedirects {
+            session = URLSession(configuration: configuration)
+        } else {
+            session = URLSession(
+                configuration: configuration,
+                delegate: SameHostRedirectDelegate(),
+                delegateQueue: nil
+            )
+        }
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
     }
 
     public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -28,5 +43,23 @@ public final class EphemeralHTTPClient: HTTPClient {
             throw ProviderError.invalidResponse("非 HTTP 响应")
         }
         return (data, httpResponse)
+    }
+}
+
+private final class SameHostRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let originalHost = task.originalRequest?.url?.host?.lowercased()
+        let nextHost = request.url?.host?.lowercased()
+        if let originalHost, let nextHost, originalHost == nextHost {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
     }
 }

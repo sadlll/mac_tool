@@ -29,7 +29,7 @@ struct SettingsView: View {
                     Label("更新", systemImage: "arrow.down.circle")
                 }
         }
-        .frame(width: 460, height: 300)
+        .frame(width: 480, height: 390)
         .padding(16)
     }
 
@@ -111,9 +111,10 @@ struct SettingsView: View {
 
     private var accountsTab: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("应用仅以只读方式检测本机已有登录状态，不保存任何账号密码。")
+            Text("Codex、Antigravity 与 Cursor 仅只读检测本机登录态；Gemini 使用 mac_tool 自管钥匙串保存网页会话。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             List(ProviderID.allCases) { provider in
                 HStack {
@@ -122,10 +123,13 @@ struct SettingsView: View {
                     Spacer()
                     Text(credentialLabel(for: provider))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isGeminiExpired(provider) ? .orange : .secondary)
                 }
             }
             .listStyle(.inset)
+            .frame(minHeight: 112)
+
+            GeminiSessionSettingsSection(model: model)
 
             HStack {
                 Spacer()
@@ -167,11 +171,28 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    private func isGeminiExpired(_ provider: ProviderID) -> Bool {
+        provider == .gemini && model.schedulerState.providers[.gemini]?.lastError == .unauthorized
+    }
+
     private func credentialLabel(for provider: ProviderID) -> String {
-        guard let status = model.schedulerState.providers[provider]?.credentialStatus else {
+        guard let runtime = model.schedulerState.providers[provider] else {
             return "未检测"
         }
-        switch status {
+        if provider == .gemini {
+            switch runtime.credentialStatus {
+            case let .available(source):
+                if runtime.lastError == .unauthorized {
+                    return "会话已过期"
+                }
+                return "已登录（\(source)）"
+            case .missing:
+                return "未登录"
+            case let .invalid(reason):
+                return "会话无效：\(reason)"
+            }
+        }
+        switch runtime.credentialStatus {
         case let .available(source):
             return "已关联（\(source)）"
         case .missing:

@@ -1,6 +1,6 @@
 # Provider 接入说明
 
-`mac_tool` 只支持 Codex、Cursor、Antigravity 三个服务。各 Provider 均实现 `UsageProvider` 协议，数据严格隔离，不交叉展示字段。
+`mac_tool` 支持 Codex、Antigravity、Cursor、Gemini 四个服务。各 Provider 均实现 `UsageProvider` 协议，数据严格隔离，不交叉展示字段。
 
 ## 1. Codex (`CodexProvider`)
 
@@ -44,3 +44,20 @@
 - **小组件自定义**：
   - 支持在桌面右键 →「编辑小组件」中切换圆环/条形样式，并多选要展示的模型分桶
 - **单测与脱敏样本**：`AntigravityProviderTests.swift`、`antigravity_quota_summary_valid.json`、`antigravity_user_status_valid.json`（测试样本严禁出现未公开发布的模型名）
+
+## 4. Gemini (`GeminiProvider`)
+
+- **凭据来源（ADR 0007 局部例外：自管钥匙串会话）**：
+  - 不读取本地 Chrome Cookie，不逆向或硬编码本地 `Gemini.app` 私有密钥
+  - 会话 Cookie 仅保存在 `mac_tool` 自管 macOS Keychain 条目（`com.sadlll.mac-tool.gemini-session`）与进程内存缓存中，不落盘到快照、日志或 `UserDefaults`
+  - 在设置页「账户关联」支持手动导入 Cookie（兼容 `Cookie:` 请求头或分号分隔键值对，校验 `__Secure-1PSID` / `__Secure-3PSID` / `SID`）与一键退出登录
+- **用量接口**：`GET https://gemini.google.com/usage`（非官方网页 SSR 接口，可能变化）
+  - 后台轮询严格使用 `EphemeralHTTPClient(allowsCrossHostRedirects: false)`，域名白名单仅限 `gemini.google.com`，自动继承系统代理，不向外部登录域静默发起轮询请求
+  - 解析 SSR HTML 中的 `<script type="application/json" data-bg3-relay-preload>` 预加载块（同时兼容直接传入同源 GraphQL JSON 响应），提取 `data.viewer.if_can_see_usage_limits.rpcs.getUsageInfo`，不依赖易变的静态 `query_signature` Hash
+- **字段映射与错误降级**：
+  - `subscriptionTier` → `planName`（`TIER1` → `Pro`、`TIER2` → `Ultra`、`TIER_HELIUM` / `PLUS` → `Plus`、`FREE` / `TIER0` → `Free`）
+  - `GXU_FIVE_HOURLY` → 主窗口 `session_5h`（`5 小时会话`，`percentageUsed * 100` 钳位至 `0...100`，ISO-8601 含小数秒重置时间）
+  - `GXU_WEEKLY` → 次窗口 `weekly`（`周额度`，`percentageUsed * 100` 钳位至 `0...100`）
+  - 可选 `OVERAGE_CREDITS` → `billingSummary`（`额外 AI Credits 剩余 <数量>`），仅在菜单栏展示
+  - 未登录返回 `.missing` / `.credentialMissing`；HTTP 401/403 或重定向至 `accounts.google.com` 返回 `.unauthorized`；未开通限额页（`canSeeUsageLimits == false`）或格式变化返回 `.unsupportedFormat`
+- **单测与脱敏样本**：`GeminiProviderTests.swift`、`gemini_usage_ssr_valid.html`、`gemini_usage_graphql_overage.json`、`gemini_usage_disabled.html`

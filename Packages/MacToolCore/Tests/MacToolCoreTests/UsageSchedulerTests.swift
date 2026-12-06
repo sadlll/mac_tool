@@ -30,6 +30,10 @@ private actor MockUsageProvider: UsageProvider {
     func setResult(_ newResult: Result<UsageSnapshot, Error>) {
         result = newResult
     }
+
+    func setStatus(_ newStatus: CredentialStatus) {
+        status = newStatus
+    }
 }
 
 private actor SuspendedUsageProvider: UsageProvider {
@@ -263,5 +267,100 @@ final class UsageSchedulerTests: XCTestCase {
         await codex.finishFirstFetch()
         await fulfillment(of: [resumed], timeout: 2)
         await scheduler.stop()
+    }
+
+    func testGeminiMissingSkipsFetchAndUnauthorizedEntersBackoff() async {
+        let baseDate = Date(timeIntervalSince1970: 1_796_560_000)
+        let clock = MutableClock(baseDate)
+        let codexSnapshot = UsageSnapshot(
+            provider: .codex,
+            fetchedAt: baseDate,
+            planName: "Plus",
+            primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 25)
+        )
+        let geminiSnapshot = UsageSnapshot(
+            provider: .gemini,
+            fetchedAt: baseDate,
+            planName: "Pro",
+            primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 40)
+        )
+
+        let codexProvider = MockUsageProvider(id: .codex, result: .success(codexSnapshot))
+        let geminiProvider = MockUsageProvider(id: .gemini, status: .missing, result: .success(geminiSnapshot))
+        let scheduler = UsageScheduler(
+            providers: [codexProvider, geminiProvider],
+            store: nil,
+            backoffPolicy: RetryBackoffPolicy(baseDelay: 30, maxDelay: 1800),
+            nowProvider: { clock.now() }
+        )
+
+        await scheduler.performScheduledRefresh()
+        let fetchCountWhenMissing = await geminiProvider.fetchCount
+        XCTAssertEqual(fetchCountWhenMissing, 0)
+        let missingState = await scheduler.currentState()
+        XCTAssertEqual(missingState.providers[.gemini]?.credentialStatus, .missing)
+        XCTAssertNil(missingState.providers[.gemini]?.lastError)
+        XCTAssertEqual(missingState.providers[.codex]?.snapshot, codexSnapshot)
+
+        await geminiProvider.setStatus(.available(source: "mac_tool 钥匙串"))
+        await scheduler.performScheduledRefresh()
+        await geminiProvider.setResult(.failure(ProviderError.unauthorized))
+        await scheduler.performScheduledRefresh()
+
+        let expiredState = await scheduler.currentState()
+        XCTAssertEqual(expiredState.providers[.gemini]?.snapshot, geminiSnapshot)
+        XCTAssertEqual(expiredState.providers[.gemini]?.lastError, .unauthorized)
+        XCTAssertEqual(expiredState.providers[.gemini]?.consecutiveFailures, 1)
+        XCTAssertEqual(expiredState.providers[.gemini]?.nextRetryAt, baseDate.addingTimeInterval(30))
+
+        clock.advance(by: 10)
+        await scheduler.performScheduledRefresh()
+        let fetchCountDuringBackoff = await geminiProvider.fetchCount
+        XCTAssertEqual(fetchCountDuringBackoff, 2)
+    }
+
+    func testRefreshProviderAndClearProviderStateForGemini() async throws {
+        let baseDate = Date(timeIntervalSince1970: 1_796_560_000)
+        let store = SnapshotStore(directoryURL: tempDirectory)
+        let recorder = EventRecorder()
+        let codexSnapshot = UsageSnapshot(provider: .codex, fetchedAt: baseDate)
+        let geminiSnapshot = UsageSnapshot(
+            provider: .gemini,
+            fetchedAt: baseDate,
+            planName: "Pro",
+            primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 85)
+        )
+
+        let codexProvider = MockUsageProvider(id: .codex, result: .success(codexSnapshot))
+        let geminiProvider = MockUsageProvider(id: .gemini, result: .success(geminiSnapshot))
+        let scheduler = UsageScheduler(
+            providers: [codexProvider, geminiProvider],
+            store: store,
+            nowProvider: { baseDate },
+            onAlert: { event in await recorder.recordAlert(event) },
+            onReloadWidgets: { await recorder.recordWidgetReload() }
+        )
+
+        try await store.save(codexSnapshot)
+        await scheduler.refreshProvider(.gemini)
+        let savedGemini = try await store.load(for: .gemini)
+        XCTAssertEqual(savedGemini, geminiSnapshot)
+        let alerts = await recorder.alerts
+        XCTAssertEqual(alerts.first?.provider, .gemini)
+
+        let reloadsBeforeClear = await recorder.widgetReloadCount
+        await geminiProvider.setStatus(.missing)
+        await scheduler.clearProviderState(for: .gemini)
+
+        let clearedState = await scheduler.currentState()
+        XCTAssertEqual(clearedState.providers[.gemini]?.credentialStatus, .missing)
+        XCTAssertNil(clearedState.providers[.gemini]?.snapshot)
+        XCTAssertNil(clearedState.providers[.gemini]?.lastError)
+        let cachedGeminiAfterClear = try await store.load(for: .gemini)
+        XCTAssertNil(cachedGeminiAfterClear)
+        let cachedCodexAfterClear = try await store.load(for: .codex)
+        XCTAssertEqual(cachedCodexAfterClear, codexSnapshot)
+        let reloadsAfterClear = await recorder.widgetReloadCount
+        XCTAssertEqual(reloadsAfterClear, reloadsBeforeClear + 1)
     }
 }
