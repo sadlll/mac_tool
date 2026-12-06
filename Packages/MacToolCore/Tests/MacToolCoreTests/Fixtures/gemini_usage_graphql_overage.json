@@ -1,0 +1,38 @@
+{
+  "data": {
+    "viewer": {
+      "canSeeUsageLimits": true,
+      "if_can_see_usage_limits": {
+        "rpcs": {
+          "getUsageInfo": {
+            "subscriptionTier": "TIER2",
+            "pools": [
+              {
+                "poolType": "GXU_FIVE_HOURLY",
+                "percentageUsed": 0.425,
+                "remainingCredits": "1380",
+                "gxu": {
+                  "windowRefreshesAt": "2026-12-06T18:00:00Z"
+                }
+              },
+              {
+                "poolType": "GXU_WEEKLY",
+                "percentageUsed": 0.18,
+                "remainingCredits": "39000",
+                "gxu": {
+                  "windowRefreshesAt": "2026-12-10T00:00:00.500000Z"
+                }
+              },
+              {
+                "poolType": "OVERAGE_CREDITS",
+                "remainingCredits": "1250"
+              }
+            ],
+            "useOverageAiCredits": true,
+            "advancedSettings": null
+          }
+        }
+      }
+    }
+  }
+}

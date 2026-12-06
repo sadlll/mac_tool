@@ -61,6 +61,52 @@ final class ThresholdEvaluatorTests: XCTestCase {
         XCTAssertNil(evaluation.alertEvent)
     }
 
+    func testGeminiHighestUsedPercentageAcrossWindowsTriggersAndResets() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let warningSnapshot = UsageSnapshot(
+            provider: .gemini,
+            fetchedAt: now,
+            planName: "Pro",
+            primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 30),
+            secondaryWindow: QuotaWindow(id: "weekly", label: "周额度", usedPercentage: 85)
+        )
+        let warnEval = evaluator.evaluate(snapshot: warningSnapshot, settings: settings, previousLevel: .none)
+        XCTAssertEqual(warnEval.updatedLevel, .warning)
+        XCTAssertEqual(warnEval.alertEvent?.provider, .gemini)
+        XCTAssertEqual(warnEval.alertEvent?.level, .warning)
+
+        let criticalSnapshot = UsageSnapshot(
+            provider: .gemini,
+            fetchedAt: now,
+            planName: "Pro",
+            primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 97),
+            secondaryWindow: QuotaWindow(id: "weekly", label: "周额度", usedPercentage: 85)
+        )
+        let critEval = evaluator.evaluate(
+            snapshot: criticalSnapshot,
+            settings: settings,
+            previousLevel: warnEval.updatedLevel
+        )
+        XCTAssertEqual(critEval.updatedLevel, .critical)
+        XCTAssertEqual(critEval.alertEvent?.provider, .gemini)
+        XCTAssertEqual(critEval.alertEvent?.level, .critical)
+
+        let resetSnapshot = UsageSnapshot(
+            provider: .gemini,
+            fetchedAt: now,
+            planName: "Pro",
+            primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 10),
+            secondaryWindow: QuotaWindow(id: "weekly", label: "周额度", usedPercentage: 20)
+        )
+        let resetEval = evaluator.evaluate(
+            snapshot: resetSnapshot,
+            settings: settings,
+            previousLevel: critEval.updatedLevel
+        )
+        XCTAssertEqual(resetEval.updatedLevel, .none)
+        XCTAssertNil(resetEval.alertEvent)
+    }
+
     private func makeSnapshot(usedPercentage: Double, at date: Date) -> UsageSnapshot {
         UsageSnapshot(
             provider: .codex,

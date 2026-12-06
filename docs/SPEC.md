@@ -5,12 +5,12 @@
 ## 1. 目标与范围
 
 ### 1.1 目标
-提供一个轻量、低资源占用的 macOS 菜单栏常驻应用与桌面小组件集合，实时监控用户在 **Codex、Antigravity（AGY）、Cursor** 三个 AI 编程工具上的 Coding Plan 额度使用情况。
+提供一个轻量、低资源占用的 macOS 菜单栏常驻应用与桌面小组件集合，实时监控用户在 **Codex、Antigravity（AGY）、Cursor、Gemini** 四个 AI 服务上的订阅额度使用情况。
 
 ### 1.2 非目标（Out of Scope）
-- **不支持其他 AI 服务**（不接受新增第四个服务的 PR）
-- **不自建账号系统或内嵌登录 WebView**，只读复用本机已有登录态
-- **不做三合一总览小组件**，每家工具各自提供独立桌面小组件
+- **不支持其他 AI 服务**（仅支持上述 4 家，不接受新增第 5 个服务的 PR）
+- **Codex、Antigravity、Cursor 不自建账号系统或内嵌登录 WebView**，继续严格遵守 ADR 0001 只读复用本机已有登录态；仅为 **Gemini** 按 [ADR 0007](./adr/0007-gemini-web-session-and-provider-scope.md) 设立网页会话局部例外（自管 Keychain 存储会话 Cookie，支持手动导入 Cookie 与按需登录）
+- **不做多合一总览小组件**，每家服务各自提供独立桌面小组件
 - **不上架 Mac App Store**（主应用不开沙盒以便读取本机工具凭据）
 - **不收集任何遥测、统计或崩溃上报数据**
 - **不设 Beta 更新通道**，仅发布稳定版
@@ -32,6 +32,7 @@ public enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
     case codex        // 展示名："Codex"
     case antigravity  // 展示名："Antigravity"
     case cursor       // 展示名："Cursor"
+    case gemini       // 展示名："Gemini"
 }
 ```
 
@@ -62,14 +63,15 @@ public protocol UsageProvider: Sendable {
 }
 ```
 
-| Provider | 只读凭据来源 | 请求端点（均为非官方接口） | 核心字段映射 |
+| Provider | 凭据来源 | 请求端点（均为非官方接口） | 核心字段映射 |
 | --- | --- | --- | --- |
-| **Codex** | `~/.codex/auth.json`（`tokens.access_token`、`tokens.account_id`） | `GET https://chatgpt.com/backend-api/wham/usage` | `plan_type` → `planName`；`rate_limit.primary_window` → `session_5h`；`rate_limit.secondary_window` → `weekly` |
-| **Cursor** | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`（`SQLITE_OPEN_READONLY`）+ 钥匙串 `"Cursor Safe Storage"`（新版 `cursor-safe-storage:v1:`） | `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` | `planUsage.totalPercentUsed` → `monthly_total`；`planUsage.apiPercentUsed` → `monthly_api`；`billingCycleEnd` → `resetAt`；`includedSpend / limit` → `billingSummary` |
-| **Antigravity** | `~/.gemini/antigravity/daemon/*.json`（`httpPort`、`csrfToken`） | 主：`POST http://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`<br>辅/回退：`GetUserStatus` | `response.groups[].buckets[]` → `modelQuotas`（`bucketId`、`<组名> · 周/5h`、`remainingFraction * 100`、`resetTime`）；`planInfo.planName` → `planName` |
+| **Codex** | 只读 `~/.codex/auth.json`（`tokens.access_token`、`tokens.account_id`） | `GET https://chatgpt.com/backend-api/wham/usage` | `plan_type` → `planName`；`rate_limit.primary_window` → `session_5h`；`rate_limit.secondary_window` → `weekly` |
+| **Cursor** | 只读 `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`（`SQLITE_OPEN_READONLY`）+ 钥匙串 `"Cursor Safe Storage"`（新版 `cursor-safe-storage:v1:`） | `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` | `planUsage.totalPercentUsed` → `monthly_total`；`planUsage.apiPercentUsed` → `monthly_api`；`billingCycleEnd` → `resetAt`；`includedSpend / limit` → `billingSummary` |
+| **Antigravity** | 只读 `~/.gemini/antigravity/daemon/*.json`（`httpPort`、`csrfToken`） | 主：`POST http://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`<br>辅/回退：`GetUserStatus` | `response.groups[].buckets[]` → `modelQuotas`（`bucketId`、`<组名> · 周/5h`、`remainingFraction * 100`、`resetTime`）；`planInfo.planName` → `planName` |
+| **Gemini** | 自管 Keychain 会话（ADR 0007 局部例外，`mac_tool` 专属服务项，不读取浏览器或 `Gemini.app` 私有文件） | `GET https://gemini.google.com/usage`（SSR `data-bg3-relay-preload` 预加载块，禁止跨域名静默重定向） | `subscriptionTier` → `planName`（`TIER1`→`Pro` 等）；`GXU_FIVE_HOURLY` → `session_5h`（`percentageUsed * 100`）；`GXU_WEEKLY` → `weekly`；可选 `OVERAGE_CREDITS` → `billingSummary` |
 
 网络约束：
-- 仅允许访问上述官方/本机回环地址及自动更新用的 `github.com`、`objects.githubusercontent.com`
+- 后台轮询仅允许访问上述官方/本机回环地址（Gemini 后台轮询仅限 `gemini.google.com`）及自动更新用的 `github.com`、`objects.githubusercontent.com`
 - 一律使用 `URLSessionConfiguration.ephemeral`（禁用磁盘缓存与 Cookie 持久化）
 
 Cursor 额外通过同一域名的 `DashboardService/GetSandUsageStatus` 读取 Grok Bot 周额度。满足显示条件时，额度进入 `additionalWindows`，并使用该接口返回的重置时间。
@@ -103,8 +105,8 @@ stateDiagram-v2
 
 | 异常场景 | 预期行为 |
 | --- | --- |
-| 凭据文件/数据库缺失 | `detectCredential()` 返回 `.missing`，界面显示“未检测到凭据”，不发起网络请求、不报错崩溃 |
-| HTTP 401 / 403 | 返回 `ProviderError.unauthorized`，提示用户在原工具重新登录，进入指数退避 |
+| 凭据文件/数据库缺失（或 Gemini 未登录） | `detectCredential()` 返回 `.missing`，界面平静显示“未检测到凭据”或“未登录 Gemini”，不发起网络请求、不弹钥匙串授权、不报错崩溃 |
+| HTTP 401 / 403 或 Gemini 重定向至登录页 | 返回 `ProviderError.unauthorized`，提示重新登录（Gemini 提示“登录已过期，请重新登录”），保留上次快照并进入指数退避 |
 | 非官方接口 JSON 结构变化 | 返回 `ProviderError.unsupportedFormat`，保留上次成功快照或显示拉取失败，禁止崩溃或展示错误数值 |
 | 单个 Provider 超时或失败 | 仅该 Provider 记录失败与退避，不影响其他 Provider 刷新与缓存写入 |
 | Cursor 新版加密 token 轮询 | 派生出的 16 字节 AES 密钥仅缓存在进程内存中，同一进程生命周期内最多读取一次钥匙串 |
@@ -115,7 +117,7 @@ stateDiagram-v2
 
 ## 6. 桌面小组件规格
 
-- **三个独立小组件**：`CodexQuotaWidget`、`CursorQuotaWidget`、`AntigravityQuotaWidget`，均支持 `systemSmall` 与 `systemMedium`
+- **四个独立小组件**：`CodexQuotaWidget`、`CursorQuotaWidget`、`AntigravityQuotaWidget`、`GeminiQuotaWidget`，均支持 `systemSmall` 与 `systemMedium`
 - **统一展示剩余百分比**，并在右键 →「编辑小组件」支持切换两种样式：
   - **圆环样式（默认）**：圆环进度圈、居中剩余百分比、窗口标签和重置提示。
   - **条形样式（Codex 风格）**：大号 `XX% 剩余` + 粗圆角胶囊进度条 + 左右双栏（Medium）/ 紧凑双行（Small）
@@ -135,8 +137,8 @@ stateDiagram-v2
    - 空闲态 CPU 接近 `0%`（`ps -o %cpu` 验证），Release 包常驻内存 `< 50 MB`
    - 睡眠/锁屏暂停轮询，唤醒后自动刷新
 3. **功能闭环**：
-   - 菜单栏启动即自动拉取 Codex、Cursor、Antigravity 实时数据，支持手动「立即刷新」、设置刷新间隔、阈值通知与开机自启
-   - 桌面小组件库可搜到 `mac_tool` 三个小组件，添加后展示准确且可切换圆环/条形样式，Antigravity 可自定义模型分桶
+   - 菜单栏启动即自动拉取 Codex、Antigravity、Cursor 与已登录的 Gemini 实时数据，支持手动「立即刷新」、设置刷新间隔、阈值通知、Gemini 会话管理与开机自启
+   - 桌面小组件库可搜到 `mac_tool` 四个小组件，添加后展示准确且可切换圆环/条形样式，Antigravity 可自定义模型分桶
 4. **自动化质量门禁**：
    - `swiftformat --lint .` 0 违规
    - `swiftlint --strict` 0 违规

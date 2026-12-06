@@ -2,7 +2,7 @@ import Foundation
 import MacToolCore
 import XCTest
 
-private actor MockUsageProvider: UsageProvider {
+actor SchedulerMockUsageProvider: UsageProvider {
     nonisolated let id: ProviderID
     private var status: CredentialStatus
     private var result: Result<UsageSnapshot, Error>
@@ -30,27 +30,49 @@ private actor MockUsageProvider: UsageProvider {
     func setResult(_ newResult: Result<UsageSnapshot, Error>) {
         result = newResult
     }
+
+    func setStatus(_ newStatus: CredentialStatus) {
+        status = newStatus
+    }
 }
 
-private actor SuspendedUsageProvider: UsageProvider {
-    nonisolated let id: ProviderID = .codex
+actor SchedulerSuspendedUsageProvider: UsageProvider {
+    nonisolated let id: ProviderID
     private let honorsCancellation: Bool
     private let didStart: @Sendable () -> Void
     private var continuation: CheckedContinuation<Void, Never>?
     private var firstFetchFinished = false
     private var fetchCount = 0
+    private var activeFetches = 0
+    private(set) var maxConcurrentFetches = 0
+    private var status: CredentialStatus = .available(source: "mock")
+    private var snapshotToReturn: UsageSnapshot?
 
-    init(honorsCancellation: Bool = true, didStart: @escaping @Sendable () -> Void) {
+    init(
+        id: ProviderID = .codex,
+        honorsCancellation: Bool = true,
+        snapshotToReturn: UsageSnapshot? = nil,
+        didStart: @escaping @Sendable () -> Void
+    ) {
+        self.id = id
         self.honorsCancellation = honorsCancellation
+        self.snapshotToReturn = snapshotToReturn
         self.didStart = didStart
     }
 
+    func setStatus(_ newStatus: CredentialStatus) {
+        status = newStatus
+    }
+
     func detectCredential() async -> CredentialStatus {
-        .available(source: "mock")
+        status
     }
 
     func fetchUsage() async throws -> UsageSnapshot {
         fetchCount += 1
+        activeFetches += 1
+        maxConcurrentFetches = max(maxConcurrentFetches, activeFetches)
+        defer { activeFetches -= 1 }
         if fetchCount == 1, !firstFetchFinished {
             await withCheckedContinuation {
                 continuation = $0
@@ -60,7 +82,7 @@ private actor SuspendedUsageProvider: UsageProvider {
         if honorsCancellation, Task.isCancelled {
             throw ProviderError.networkFailure("已取消")
         }
-        return UsageSnapshot(provider: id, fetchedAt: Date())
+        return snapshotToReturn ?? UsageSnapshot(provider: id, fetchedAt: Date())
     }
 
     func finishFirstFetch() {
@@ -70,7 +92,7 @@ private actor SuspendedUsageProvider: UsageProvider {
     }
 }
 
-private actor EventRecorder {
+actor SchedulerEventRecorder {
     private(set) var alerts: [QuotaAlertEvent] = []
     private(set) var widgetReloadCount = 0
 
@@ -83,7 +105,7 @@ private actor EventRecorder {
     }
 }
 
-private final class MutableClock: @unchecked Sendable {
+final class SchedulerMutableClock: @unchecked Sendable {
     private let lock = NSLock()
     private var current: Date
 
@@ -120,9 +142,9 @@ final class UsageSchedulerTests: XCTestCase {
 
     func testRefreshIsolatesFailuresSavesSnapshotsAndEmitsAlerts() async throws {
         let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let clock = MutableClock(baseDate)
+        let clock = SchedulerMutableClock(baseDate)
         let store = SnapshotStore(directoryURL: tempDirectory)
-        let recorder = EventRecorder()
+        let recorder = SchedulerEventRecorder()
 
         let codexSnapshot = UsageSnapshot(
             provider: .codex,
@@ -130,8 +152,8 @@ final class UsageSchedulerTests: XCTestCase {
             planName: "Plus",
             primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 85)
         )
-        let codexProvider = MockUsageProvider(id: .codex, result: .success(codexSnapshot))
-        let cursorProvider = MockUsageProvider(
+        let codexProvider = SchedulerMockUsageProvider(id: .codex, result: .success(codexSnapshot))
+        let cursorProvider = SchedulerMockUsageProvider(
             id: .cursor,
             result: .failure(ProviderError.networkFailure("超时"))
         )
@@ -187,7 +209,7 @@ final class UsageSchedulerTests: XCTestCase {
             fetchedAt: baseDate,
             primaryWindow: QuotaWindow(id: "session_5h", label: "5 小时会话", usedPercentage: 20)
         )
-        let codexProvider = MockUsageProvider(id: .codex, result: .success(codexSnapshot))
+        let codexProvider = SchedulerMockUsageProvider(id: .codex, result: .success(codexSnapshot))
         let scheduler = UsageScheduler(providers: [codexProvider], store: nil)
 
         await scheduler.pause()
@@ -203,8 +225,8 @@ final class UsageSchedulerTests: XCTestCase {
     func testPauseCancelsActivePollingWithoutCountingFailure() async {
         let began = XCTestExpectation(description: "Codex fetch began")
         let finished = XCTestExpectation(description: "Cancelled polling finished")
-        let codex = SuspendedUsageProvider { began.fulfill() }
-        let next = MockUsageProvider(
+        let codex = SchedulerSuspendedUsageProvider { began.fulfill() }
+        let next = SchedulerMockUsageProvider(
             id: .antigravity,
             result: .success(UsageSnapshot(provider: .antigravity, fetchedAt: Date()))
         )
@@ -230,7 +252,7 @@ final class UsageSchedulerTests: XCTestCase {
 
     func testPauseDiscardsAnInterruptedManualRefresh() async {
         let began = XCTestExpectation(description: "Manual fetch began")
-        let codex = SuspendedUsageProvider(honorsCancellation: false) { began.fulfill() }
+        let codex = SchedulerSuspendedUsageProvider(honorsCancellation: false) { began.fulfill() }
         let scheduler = UsageScheduler(providers: [codex], store: nil)
         let refresh = Task { await scheduler.refreshNow() }
 
@@ -248,7 +270,7 @@ final class UsageSchedulerTests: XCTestCase {
     func testResumeRefreshSurvivesAnIntervalChangeDuringCancellation() async {
         let began = XCTestExpectation(description: "First fetch began")
         let resumed = XCTestExpectation(description: "Resume produced a snapshot")
-        let codex = SuspendedUsageProvider { began.fulfill() }
+        let codex = SchedulerSuspendedUsageProvider { began.fulfill() }
         let scheduler = UsageScheduler(providers: [codex], store: nil, onStateChange: { state in
             if !state.isPaused, !state.isRefreshing, state.providers[.codex]?.snapshot != nil {
                 resumed.fulfill()
