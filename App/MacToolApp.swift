@@ -132,7 +132,10 @@ final class AppModel {
     }
 
     /// 按需弹出原生 `WKWebView` 登录窗口；登录完成或取消后自动销毁窗口与 WebKit 资源。
-    func presentGeminiWebLogin(onOutcome: @escaping (GeminiWebLoginOutcome) -> Void) {
+    func presentGeminiWebLogin(
+        onOutcome: @escaping (GeminiWebLoginOutcome) -> Void,
+        onRefreshCompleted: (() -> Void)? = nil
+    ) {
         if let controller = geminiWebLoginController {
             controller.present()
             return
@@ -140,11 +143,15 @@ final class AppModel {
 
         let coordinator = resolveGeminiLoginCoordinator()
         isGeminiWebLoginActive = true
-        let controller = GeminiWebLoginWindowController(coordinator: coordinator) { [weak self] outcome in
-            self?.geminiWebLoginController = nil
-            self?.isGeminiWebLoginActive = false
-            onOutcome(outcome)
-        }
+        let controller = GeminiWebLoginWindowController(
+            coordinator: coordinator,
+            onFinish: { [weak self] outcome in
+                self?.geminiWebLoginController = nil
+                self?.isGeminiWebLoginActive = false
+                onOutcome(outcome)
+            },
+            onRefreshCompleted: onRefreshCompleted
+        )
         geminiWebLoginController = controller
         controller.present()
     }

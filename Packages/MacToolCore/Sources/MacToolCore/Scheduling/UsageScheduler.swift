@@ -1,67 +1,5 @@
 import Foundation
 
-/// 单个 Provider 的运行时状态，供主应用界面展示。
-public struct ProviderRuntimeState: Equatable, Sendable {
-    /// 服务标识。
-    public let provider: ProviderID
-    /// 本地凭据检测状态。
-    public var credentialStatus: CredentialStatus
-    /// 最新成功的用量快照。
-    public var snapshot: UsageSnapshot?
-    /// 最近一次拉取失败的结构化错误类型。
-    public var lastError: ProviderError?
-    /// 最近一次拉取失败的错误描述。
-    public var lastErrorMessage: String?
-    /// 连续失败次数（用于指数退避）。
-    public var consecutiveFailures: Int
-    /// 下次允许自动重试的时间；`nil` 表示按正常轮询间隔执行。
-    public var nextRetryAt: Date?
-
-    /// 创建单个 Provider 的运行时状态。
-    public init(
-        provider: ProviderID,
-        credentialStatus: CredentialStatus = .missing,
-        snapshot: UsageSnapshot? = nil,
-        lastError: ProviderError? = nil,
-        lastErrorMessage: String? = nil,
-        consecutiveFailures: Int = 0,
-        nextRetryAt: Date? = nil
-    ) {
-        self.provider = provider
-        self.credentialStatus = credentialStatus
-        self.snapshot = snapshot
-        self.lastError = lastError
-        self.lastErrorMessage = lastErrorMessage
-        self.consecutiveFailures = consecutiveFailures
-        self.nextRetryAt = nextRetryAt
-    }
-}
-
-/// 调度器对外发布的整体状态快照。
-public struct SchedulerState: Equatable, Sendable {
-    /// 各服务状态字典（按服务隔离）。
-    public var providers: [ProviderID: ProviderRuntimeState]
-    /// 是否处于暂停状态（如系统睡眠或锁屏）。
-    public var isPaused: Bool
-    /// 是否正在执行刷新。
-    public var isRefreshing: Bool
-    /// 最近一次成功刷新时间。
-    public var lastUpdatedAt: Date?
-
-    /// 创建调度器状态快照。
-    public init(
-        providers: [ProviderID: ProviderRuntimeState] = [:],
-        isPaused: Bool = false,
-        isRefreshing: Bool = false,
-        lastUpdatedAt: Date? = nil
-    ) {
-        self.providers = providers
-        self.isPaused = isPaused
-        self.isRefreshing = isRefreshing
-        self.lastUpdatedAt = lastUpdatedAt
-    }
-}
-
 /// 统一的用量刷新调度器。
 /// 负责定时轮询、睡眠/锁屏暂停与唤醒刷新、按 Provider 独立指数退避、写入共享缓存与触发阈值提醒。
 public actor UsageScheduler {
@@ -78,6 +16,7 @@ public actor UsageScheduler {
     private var alertSettings: AlertThresholdSettings
     private var state: SchedulerState
     private var triggeredAlertLevels: [ProviderID: AlertLevel] = [:]
+    private var providerGenerations: [ProviderID: UInt64] = [:]
     private var pollingTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var immediateRefreshPending = false
@@ -175,12 +114,17 @@ public actor UsageScheduler {
     /// 仅重新检测所有服务的本地凭据状态，不发起网络请求。
     public func detectAllCredentials() async {
         for id in ProviderID.allCases {
-            var runtime = state.providers[id] ?? ProviderRuntimeState(provider: id)
-            if let provider = providers[id] {
-                runtime.credentialStatus = await provider.detectCredential()
+            let generation = providerGenerations[id, default: 0]
+            let status: CredentialStatus = if let provider = providers[id] {
+                await provider.detectCredential()
             } else {
-                runtime.credentialStatus = .missing
+                .missing
             }
+            guard providerGenerations[id, default: 0] == generation else {
+                continue
+            }
+            var runtime = state.providers[id] ?? ProviderRuntimeState(provider: id)
+            runtime.credentialStatus = status
             state.providers[id] = runtime
         }
         await publishState()
@@ -193,33 +137,29 @@ public actor UsageScheduler {
 
     /// 立即刷新指定 Provider（忽略退避冷却时间，适用于重新登录后立即同步）。
     public func refreshProvider(_ id: ProviderID) async {
+        while let activeTask = refreshTask {
+            await activeTask.value
+            if state.isPaused || Task.isCancelled {
+                return
+            }
+        }
         guard !state.isPaused, !Task.isCancelled else {
             return
         }
-        if let refreshTask {
-            await refreshTask.value
-        }
-        guard !state.isPaused, !Task.isCancelled else {
-            return
-        }
-        state.isRefreshing = true
-        await publishState()
-        let updated = await refreshSingleProvider(id, now: nowProvider(), respectBackoff: false)
-        state.isRefreshing = false
-        await publishState()
-        if updated {
-            await onReloadWidgets()
-        }
+        let task = Task { await runSingleProviderRefresh(id) }
+        refreshTask = task
+        await task.value
     }
 
     /// 清除指定 Provider 的运行时状态、告警等级与共享缓存快照（例如退出登录时调用）。
     public func clearProviderState(for id: ProviderID) async {
-        if let store {
-            try? await store.remove(for: id)
-        }
+        providerGenerations[id, default: 0] &+= 1
         triggeredAlertLevels.removeValue(forKey: id)
         state.providers[id] = ProviderRuntimeState(provider: id, credentialStatus: .missing)
         state.lastUpdatedAt = state.providers.values.compactMap(\.snapshot?.fetchedAt).max()
+        if let store {
+            try? await store.remove(for: id)
+        }
         await publishState()
         await onReloadWidgets()
     }
@@ -315,24 +255,38 @@ private extension UsageScheduler {
         }
     }
 
+    func runSingleProviderRefresh(_ id: ProviderID) async {
+        defer { refreshTask = nil }
+        guard !Task.isCancelled else {
+            return
+        }
+        state.isRefreshing = true
+        await publishState()
+        let updated = await refreshSingleProvider(id, now: nowProvider(), respectBackoff: false)
+        state.isRefreshing = false
+        await publishState()
+        if updated {
+            await onReloadWidgets()
+        }
+    }
+
     func refreshSingleProvider(_ id: ProviderID, now: Date, respectBackoff: Bool) async -> Bool {
+        let generation = providerGenerations[id, default: 0]
         var runtime = state.providers[id] ?? ProviderRuntimeState(provider: id)
         guard let provider = providers[id] else {
             runtime.credentialStatus = .missing
             state.providers[id] = runtime
             return false
         }
-
         if respectBackoff, let nextRetryAt = runtime.nextRetryAt, now < nextRetryAt {
             return false
         }
 
         let credentialStatus = await provider.detectCredential()
-        guard !Task.isCancelled else {
+        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
             return false
         }
         runtime.credentialStatus = credentialStatus
-
         guard credentialStatus.isAvailable else {
             runtime.lastError = nil
             runtime.lastErrorMessage = nil
@@ -344,7 +298,7 @@ private extension UsageScheduler {
 
         do {
             let snapshot = try await provider.fetchUsage()
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
                 return false
             }
             runtime.snapshot = snapshot
@@ -354,28 +308,39 @@ private extension UsageScheduler {
             runtime.nextRetryAt = nil
             state.providers[id] = runtime
             state.lastUpdatedAt = snapshot.fetchedAt
-            await saveAndEvaluateAlert(snapshot, for: id)
-            return true
+            return await saveAndEvaluateAlert(snapshot, for: id, generation: generation)
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError) else {
+            guard !Task.isCancelled,
+                  !(error is CancellationError),
+                  providerGenerations[id, default: 0] == generation
+            else {
                 return false
             }
-            runtime.consecutiveFailures += 1
-            runtime.lastError = error as? ProviderError
-            runtime.lastErrorMessage = error.localizedDescription
-            let delay = backoffPolicy.delay(forFailureCount: runtime.consecutiveFailures)
-            runtime.nextRetryAt = now.addingTimeInterval(delay)
-            state.providers[id] = runtime
+            recordRefreshFailure(error, for: id, now: now, runtime: runtime)
             return false
         }
     }
 
-    func saveAndEvaluateAlert(_ snapshot: UsageSnapshot, for id: ProviderID) async {
+    func recordRefreshFailure(_ error: Error, for id: ProviderID, now: Date, runtime: ProviderRuntimeState) {
+        var updated = runtime
+        updated.consecutiveFailures += 1
+        updated.lastError = error as? ProviderError
+        updated.lastErrorMessage = error.localizedDescription
+        updated.nextRetryAt = now.addingTimeInterval(
+            backoffPolicy.delay(forFailureCount: updated.consecutiveFailures)
+        )
+        state.providers[id] = updated
+    }
+
+    func saveAndEvaluateAlert(_ snapshot: UsageSnapshot, for id: ProviderID, generation: UInt64) async -> Bool {
+        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
+            return false
+        }
         if let store {
             try? await store.save(snapshot)
         }
-        guard !Task.isCancelled else {
-            return
+        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
+            return false
         }
         let evaluation = thresholdEvaluator.evaluate(
             snapshot: snapshot,
@@ -386,6 +351,7 @@ private extension UsageScheduler {
         if let alertEvent = evaluation.alertEvent {
             await onAlert(alertEvent)
         }
+        return true
     }
 
     func publishState() async {

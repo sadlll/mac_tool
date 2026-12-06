@@ -10,6 +10,7 @@ struct GeminiSessionSettingsSection: View {
     @State private var feedbackMessage: String?
     @State private var feedbackIsError = false
     @State private var isUpdating = false
+    @State private var feedbackToken: UInt64 = 0
 
     var body: some View {
         GroupBox("Gemini 会话管理") {
@@ -88,33 +89,52 @@ struct GeminiSessionSettingsSection: View {
     }
 
     private func handleWebLogin() {
+        if model.isGeminiWebLoginActive {
+            model.presentGeminiWebLogin(onOutcome: { _ in })
+            return
+        }
+        feedbackToken &+= 1
+        let expectedToken = feedbackToken
         feedbackIsError = false
         feedbackMessage = nil
         let hadExistingSession = presentation.canSignOut
-        model.presentGeminiWebLogin { outcome in
-            switch outcome {
-            case .completed:
-                applyPostSaveFeedback(successMessage: "已完成 Gemini 登录并同步额度。")
-            case .cancelled:
-                feedbackIsError = false
-                feedbackMessage = hadExistingSession
-                    ? "已取消本次登录，原有会话保持不变。"
-                    : "已取消 Gemini 登录。"
-            case let .failed(reason):
-                feedbackIsError = true
-                feedbackMessage = "登录失败：\(reason)"
+        model.presentGeminiWebLogin(
+            onOutcome: { outcome in
+                guard feedbackToken == expectedToken else {
+                    return
+                }
+                switch outcome {
+                case .completed:
+                    feedbackIsError = false
+                    feedbackMessage = String(localized: "已完成 Gemini 登录，正在同步额度…")
+                case .cancelled:
+                    feedbackIsError = false
+                    feedbackMessage = hadExistingSession
+                        ? String(localized: "已取消本次登录，原有会话保持不变。")
+                        : String(localized: "已取消 Gemini 登录。")
+                case let .failed(reason):
+                    feedbackIsError = true
+                    feedbackMessage = String(localized: "登录失败：\(reason)")
+                }
+            },
+            onRefreshCompleted: {
+                guard feedbackToken == expectedToken else {
+                    return
+                }
+                applyPostSaveFeedback(successMessage: String(localized: "已完成 Gemini 登录并同步额度。"))
             }
-        }
+        )
     }
 
     private func handleImportCookie() async {
+        feedbackToken &+= 1
         isUpdating = true
         defer { isUpdating = false }
         let input = cookieInput
         do {
             try await model.importGeminiCookie(input)
             cookieInput = ""
-            applyPostSaveFeedback(successMessage: "已保存 Gemini 会话并完成同步。")
+            applyPostSaveFeedback(successMessage: String(localized: "已保存 Gemini 会话并完成同步。"))
         } catch {
             feedbackIsError = true
             feedbackMessage = error.localizedDescription
@@ -122,13 +142,14 @@ struct GeminiSessionSettingsSection: View {
     }
 
     private func handleSignOut() async {
+        feedbackToken &+= 1
         isUpdating = true
         defer { isUpdating = false }
         do {
             try await model.signOutGemini()
             cookieInput = ""
             feedbackIsError = false
-            feedbackMessage = "已退出 Gemini 登录并清除本地会话。"
+            feedbackMessage = String(localized: "已退出 Gemini 登录并清除本地会话。")
         } catch {
             feedbackIsError = true
             feedbackMessage = error.localizedDescription
@@ -139,10 +160,10 @@ struct GeminiSessionSettingsSection: View {
         let runtime = model.schedulerState.providers[.gemini]
         if runtime?.lastError == .unauthorized {
             feedbackIsError = true
-            feedbackMessage = "会话已保存，但当前登录已过期，请重新登录。"
+            feedbackMessage = String(localized: "会话已保存，但当前登录已过期，请重新登录。")
         } else if let errorMessage = runtime?.lastErrorMessage {
             feedbackIsError = true
-            feedbackMessage = "会话已保存，但刷新失败：\(errorMessage)"
+            feedbackMessage = String(localized: "会话已保存，但刷新失败：\(errorMessage)")
         } else {
             feedbackIsError = false
             feedbackMessage = successMessage

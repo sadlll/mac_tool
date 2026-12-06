@@ -141,20 +141,42 @@ final class GeminiWebLoginTests: XCTestCase {
         }
     }
 
-    func testLoginSavesFilteredCookiesTriggersImmediateRefreshAndIsIdempotent() async throws {
+    func testLoginWaitsOnSignInAndUnauthenticatedUsagePages() async throws {
+        let store = KeychainGeminiSessionStore(backend: InMemoryLoginKeychainBackend())
+        let coordinator = GeminiWebLoginCoordinator(sessionStore: store)
+        let attemptID = await coordinator.beginLogin()
+        let validCookies = [
+            makeTestCookie(name: "__Secure-1PSID", value: "fake-psid-login", domain: ".google.com", path: "/"),
+        ]
+        let nonAuthCookies = [
+            makeTestCookie(name: "SOCS", value: "consent-only", domain: ".google.com", path: "/"),
+        ]
+
+        let onSignIn = try await coordinator.evaluateNavigation(
+            url: URL(string: "https://accounts.google.com/v3/signin/identifier"),
+            cookies: validCookies,
+            attemptID: attemptID
+        )
+        let onUnauth = try await coordinator.evaluateNavigation(
+            url: URL(string: "https://gemini.google.com/usage"),
+            cookies: nonAuthCookies,
+            attemptID: attemptID
+        )
+        XCTAssertEqual(onSignIn, .waitingForLogin)
+        XCTAssertEqual(onUnauth, .waitingForLogin)
+        XCTAssertEqual(store.detectStatus(), .missing)
+    }
+
+    func testLoginCompletesImmediatelyWithoutBlockingRefreshAndIsIdempotent() async throws {
         let now = Date(timeIntervalSince1970: 1_796_560_000)
         let store = KeychainGeminiSessionStore(backend: InMemoryLoginKeychainBackend())
         let counter = LoginActionCounter()
         let coordinator = GeminiWebLoginCoordinator(
             sessionStore: store,
             nowProvider: { now },
-            onRefreshGemini: { await counter.recordRefresh() },
-            onClearGeminiState: { await counter.recordClear() }
+            onRefreshGemini: { await counter.recordRefresh() }
         )
-
-        await coordinator.beginLogin()
-
-        let signInURL = URL(string: "https://accounts.google.com/v3/signin/identifier")
+        let attemptID = await coordinator.beginLogin()
         let usageURL = URL(string: "https://gemini.google.com/usage")
         let validCookies = [
             makeTestCookie(name: "__Secure-1PSID", value: "fake-psid-login", domain: ".google.com", path: "/"),
@@ -162,36 +184,60 @@ final class GeminiWebLoginTests: XCTestCase {
             makeTestCookie(name: "GAPS", value: "skip-accounts", domain: "accounts.google.com", path: "/"),
         ]
 
-        // 在登录页即使已有部分 Cookie，也不应提前完成
-        let onSignIn = try await coordinator.evaluateNavigation(url: signInURL, cookies: validCookies)
-        XCTAssertEqual(onSignIn, .waitingForLogin)
-        XCTAssertEqual(store.detectStatus(), .missing)
-        let refreshCountAfterSignIn = await counter.refreshCount
-        XCTAssertEqual(refreshCountAfterSignIn, 0)
-
-        // 到达 /usage 但尚未携带认证 Cookie（如重定向前瞬态）应继续等待
-        let nonAuthCookies = [
-            makeTestCookie(name: "SOCS", value: "consent-only", domain: ".google.com", path: "/"),
-        ]
-        let onUnauthenticatedUsage = try await coordinator.evaluateNavigation(url: usageURL, cookies: nonAuthCookies)
-        XCTAssertEqual(onUnauthenticatedUsage, .waitingForLogin)
-        XCTAssertEqual(store.detectStatus(), .missing)
-
-        // 到达已登录 /usage 且携带认证 Cookie -> 保存并立即触发一次刷新
-        let completed = try await coordinator.evaluateNavigation(url: usageURL, cookies: validCookies)
-        XCTAssertEqual(completed, .completed)
-        XCTAssertEqual(
-            try store.loadCookieHeader(),
-            "__Secure-1PSID=fake-psid-login; __Secure-1PSIDTS=fake-ts-login"
+        let completed = try await coordinator.evaluateNavigation(
+            url: usageURL,
+            cookies: validCookies,
+            attemptID: attemptID
         )
-        let refreshCountAfterComplete = await counter.refreshCount
-        XCTAssertEqual(refreshCountAfterComplete, 1)
+        XCTAssertEqual(completed, .completed)
+        XCTAssertEqual(try store.loadCookieHeader(), "__Secure-1PSID=fake-psid-login; __Secure-1PSIDTS=fake-ts-login")
+        let refreshBeforeTeardown = await counter.refreshCount
+        XCTAssertEqual(refreshBeforeTeardown, 0)
 
-        // 同一登录周期内的重复回调（如 didCommit + didFinish）不应重复保存或重复刷新
-        let duplicate = try await coordinator.evaluateNavigation(url: usageURL, cookies: validCookies)
+        await coordinator.refreshAfterLogin()
+        let refreshAfterComplete = await counter.refreshCount
+        XCTAssertEqual(refreshAfterComplete, 1)
+        let duplicate = try await coordinator.evaluateNavigation(
+            url: usageURL,
+            cookies: validCookies,
+            attemptID: attemptID
+        )
         XCTAssertEqual(duplicate, .waitingForLogin)
-        let refreshCountAfterDuplicate = await counter.refreshCount
-        XCTAssertEqual(refreshCountAfterDuplicate, 1)
+    }
+
+    func testStaleCancelAndStaleEvaluateDoNotInterfereWithReopenedLoginAttempt() async throws {
+        let store = KeychainGeminiSessionStore(backend: InMemoryLoginKeychainBackend())
+        let coordinator = GeminiWebLoginCoordinator(sessionStore: store)
+
+        let firstAttempt = await coordinator.beginLogin()
+        let secondAttempt = await coordinator.beginLogin()
+        XCTAssertNotEqual(firstAttempt, secondAttempt)
+
+        // 旧窗口延迟触发 cancelLogin(attemptID: firstAttempt) 不得关闭新打开的登录尝试
+        await coordinator.cancelLogin(attemptID: firstAttempt)
+
+        let usageURL = URL(string: "https://gemini.google.com/usage")
+        let staleCookies = [
+            makeTestCookie(name: "__Secure-1PSID", value: "stale-psid", domain: ".google.com", path: "/"),
+        ]
+        let staleEval = try await coordinator.evaluateNavigation(
+            url: usageURL,
+            cookies: staleCookies,
+            attemptID: firstAttempt
+        )
+        XCTAssertEqual(staleEval, .waitingForLogin)
+        XCTAssertEqual(store.detectStatus(), .missing)
+
+        let freshCookies = [
+            makeTestCookie(name: "__Secure-1PSID", value: "fresh-psid", domain: ".google.com", path: "/"),
+        ]
+        let freshEval = try await coordinator.evaluateNavigation(
+            url: usageURL,
+            cookies: freshCookies,
+            attemptID: secondAttempt
+        )
+        XCTAssertEqual(freshEval, .completed)
+        XCTAssertEqual(try store.loadCookieHeader(), "__Secure-1PSID=fresh-psid")
     }
 
     func testCancelLoginPreservesExistingSessionAndIgnoresLateCallbacks() async throws {
@@ -204,8 +250,8 @@ final class GeminiWebLoginTests: XCTestCase {
             onClearGeminiState: { await counter.recordClear() }
         )
 
-        await coordinator.beginLogin()
-        await coordinator.cancelLogin()
+        let attemptID = await coordinator.beginLogin()
+        await coordinator.cancelLogin(attemptID: attemptID)
 
         XCTAssertEqual(try store.loadCookieHeader(), "__Secure-1PSID=existing-valid-session")
         let refreshCountAfterCancel = await counter.refreshCount
@@ -223,7 +269,8 @@ final class GeminiWebLoginTests: XCTestCase {
         ]
         let lateEvaluation = try await coordinator.evaluateNavigation(
             url: URL(string: "https://gemini.google.com/usage"),
-            cookies: lateCookies
+            cookies: lateCookies,
+            attemptID: attemptID
         )
         XCTAssertEqual(lateEvaluation, .waitingForLogin)
         XCTAssertEqual(try store.loadCookieHeader(), "__Secure-1PSID=existing-valid-session")
@@ -246,7 +293,7 @@ final class GeminiWebLoginTests: XCTestCase {
         let refreshCount = await counter.refreshCount
         XCTAssertEqual(refreshCount, 1)
 
-        await coordinator.beginLogin()
+        let attemptID = await coordinator.beginLogin()
         try await coordinator.signOut()
         XCTAssertEqual(store.detectStatus(), .missing)
         let clearCount = await counter.clearCount
@@ -255,7 +302,8 @@ final class GeminiWebLoginTests: XCTestCase {
         // 退出登录后，先前开启的网页登录也应已取消，不再误写入
         let afterSignOut = try await coordinator.evaluateNavigation(
             url: URL(string: "https://gemini.google.com/usage"),
-            cookies: [makeTestCookie(name: "__Secure-1PSID", value: "stale-login", domain: ".google.com", path: "/")]
+            cookies: [makeTestCookie(name: "__Secure-1PSID", value: "stale-login", domain: ".google.com", path: "/")],
+            attemptID: attemptID
         )
         XCTAssertEqual(afterSignOut, .waitingForLogin)
         XCTAssertEqual(store.detectStatus(), .missing)
@@ -268,14 +316,15 @@ final class GeminiWebLoginTests: XCTestCase {
             onRefreshGemini: { await counter.recordRefresh() }
         )
 
-        await coordinator.beginLogin()
+        let attemptID = await coordinator.beginLogin()
         let validCookies = [
             makeTestCookie(name: "__Secure-1PSID", value: "fake-psid-fail", domain: ".google.com", path: "/"),
         ]
         do {
             _ = try await coordinator.evaluateNavigation(
                 url: URL(string: "https://gemini.google.com/usage"),
-                cookies: validCookies
+                cookies: validCookies,
+                attemptID: attemptID
             )
             XCTFail("期望透传存储写入错误")
         } catch let error as ProviderError {
@@ -290,7 +339,8 @@ final class GeminiWebLoginTests: XCTestCase {
         // 存储失败后本次登录应已结束，后续残留回调不再重复触发写入
         let subsequent = try? await coordinator.evaluateNavigation(
             url: URL(string: "https://gemini.google.com/usage"),
-            cookies: validCookies
+            cookies: validCookies,
+            attemptID: attemptID
         )
         XCTAssertEqual(subsequent, .waitingForLogin)
     }

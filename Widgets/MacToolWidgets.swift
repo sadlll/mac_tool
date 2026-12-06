@@ -2,102 +2,39 @@ import MacToolCore
 import SwiftUI
 import WidgetKit
 
-/// Codex 小组件只读 TimelineProvider，仅从共享只读缓存读取数据。
-struct CodexQuotaTimelineProvider: AppIntentTimelineProvider {
+/// 单服务小组件只读 TimelineProvider，仅从共享只读缓存读取指定 Provider 的数据。
+struct ProviderQuotaTimelineProvider<Configuration: StyledWidgetConfigurationIntent>: AppIntentTimelineProvider {
+    private let provider: ProviderID
     private let reader = ReadOnlySnapshotReader()
 
+    init(provider: ProviderID) {
+        self.provider = provider
+    }
+
     func placeholder(in _: Context) -> ProviderQuotaEntry {
-        ProviderQuotaEntry(date: Date(), provider: .codex, snapshot: nil, style: .ring)
+        ProviderQuotaEntry(date: Date(), provider: provider, snapshot: nil, style: .ring)
     }
 
     func snapshot(
-        for configuration: CodexWidgetConfigurationIntent,
+        for configuration: Configuration,
         in _: Context
     ) async -> ProviderQuotaEntry {
         ProviderQuotaEntry(
             date: Date(),
-            provider: .codex,
-            snapshot: reader.snapshot(for: .codex),
+            provider: provider,
+            snapshot: reader.snapshot(for: provider),
             style: configuration.style
         )
     }
 
     func timeline(
-        for configuration: CodexWidgetConfigurationIntent,
+        for configuration: Configuration,
         in context: Context
     ) async -> Timeline<ProviderQuotaEntry> {
         let entry = ProviderQuotaEntry(
             date: Date(),
-            provider: .codex,
-            snapshot: reader.snapshot(for: .codex),
-            style: configuration.style
-        )
-        return entry.timeline(family: context.family)
-    }
-}
-
-/// Cursor 小组件只读 TimelineProvider，仅从共享只读缓存读取数据。
-struct CursorQuotaTimelineProvider: AppIntentTimelineProvider {
-    private let reader = ReadOnlySnapshotReader()
-
-    func placeholder(in _: Context) -> ProviderQuotaEntry {
-        ProviderQuotaEntry(date: Date(), provider: .cursor, snapshot: nil, style: .ring)
-    }
-
-    func snapshot(
-        for configuration: CursorWidgetConfigurationIntent,
-        in _: Context
-    ) async -> ProviderQuotaEntry {
-        ProviderQuotaEntry(
-            date: Date(),
-            provider: .cursor,
-            snapshot: reader.snapshot(for: .cursor),
-            style: configuration.style
-        )
-    }
-
-    func timeline(
-        for configuration: CursorWidgetConfigurationIntent,
-        in context: Context
-    ) async -> Timeline<ProviderQuotaEntry> {
-        let entry = ProviderQuotaEntry(
-            date: Date(),
-            provider: .cursor,
-            snapshot: reader.snapshot(for: .cursor),
-            style: configuration.style
-        )
-        return entry.timeline(family: context.family)
-    }
-}
-
-/// Gemini 小组件只读 TimelineProvider，仅从共享只读缓存读取数据。
-struct GeminiQuotaTimelineProvider: AppIntentTimelineProvider {
-    private let reader = ReadOnlySnapshotReader()
-
-    func placeholder(in _: Context) -> ProviderQuotaEntry {
-        ProviderQuotaEntry(date: Date(), provider: .gemini, snapshot: nil, style: .ring)
-    }
-
-    func snapshot(
-        for configuration: GeminiWidgetConfigurationIntent,
-        in _: Context
-    ) async -> ProviderQuotaEntry {
-        ProviderQuotaEntry(
-            date: Date(),
-            provider: .gemini,
-            snapshot: reader.snapshot(for: .gemini),
-            style: configuration.style
-        )
-    }
-
-    func timeline(
-        for configuration: GeminiWidgetConfigurationIntent,
-        in context: Context
-    ) async -> Timeline<ProviderQuotaEntry> {
-        let entry = ProviderQuotaEntry(
-            date: Date(),
-            provider: .gemini,
-            snapshot: reader.snapshot(for: .gemini),
+            provider: provider,
+            snapshot: reader.snapshot(for: provider),
             style: configuration.style
         )
         return entry.timeline(family: context.family)
@@ -210,7 +147,7 @@ struct CodexQuotaWidget: Widget {
         AppIntentConfiguration(
             kind: kind,
             intent: CodexWidgetConfigurationIntent.self,
-            provider: CodexQuotaTimelineProvider()
+            provider: ProviderQuotaTimelineProvider<CodexWidgetConfigurationIntent>(provider: .codex)
         ) { entry in
             ProviderQuotaWidgetView(entry: entry)
         }
@@ -227,7 +164,7 @@ struct CursorQuotaWidget: Widget {
         AppIntentConfiguration(
             kind: kind,
             intent: CursorWidgetConfigurationIntent.self,
-            provider: CursorQuotaTimelineProvider()
+            provider: ProviderQuotaTimelineProvider<CursorWidgetConfigurationIntent>(provider: .cursor)
         ) { entry in
             ProviderQuotaWidgetView(entry: entry)
         }
@@ -244,7 +181,7 @@ struct GeminiQuotaWidget: Widget {
         AppIntentConfiguration(
             kind: kind,
             intent: GeminiWidgetConfigurationIntent.self,
-            provider: GeminiQuotaTimelineProvider()
+            provider: ProviderQuotaTimelineProvider<GeminiWidgetConfigurationIntent>(provider: .gemini)
         ) { entry in
             ProviderQuotaWidgetView(entry: entry)
         }

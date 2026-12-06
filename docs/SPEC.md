@@ -106,7 +106,7 @@ stateDiagram-v2
 | 异常场景 | 预期行为 |
 | --- | --- |
 | 凭据文件/数据库缺失（或 Gemini 未登录） | `detectCredential()` 返回 `.missing`，界面平静显示“未检测到凭据”或“未登录 Gemini”，不发起网络请求、不弹钥匙串授权、不报错崩溃 |
-| HTTP 401 / 403 或 Gemini 重定向至登录页 | 返回 `ProviderError.unauthorized`，提示重新登录（Gemini 提示“登录已过期，请在设置中重新登录”），保留上次快照并进入指数退避 |
+| HTTP 401 / 403 或 Gemini 重定向至登录页 | 返回 `ProviderError.unauthorized`，提示重新登录（Gemini 提示“登录已过期，请重新登录”），保留上次快照并进入指数退避 |
 | 非官方接口 JSON 结构变化 | 返回 `ProviderError.unsupportedFormat`，保留上次成功快照或显示拉取失败，禁止崩溃或展示错误数值 |
 | 单个 Provider 超时或失败 | 仅该 Provider 记录失败与退避，不影响其他 Provider 刷新与缓存写入 |
 | Cursor 新版加密 token 轮询 | 派生出的 16 字节 AES 密钥仅缓存在进程内存中，同一进程生命周期内最多读取一次钥匙串 |
@@ -117,7 +117,7 @@ stateDiagram-v2
 
 ## 6. 桌面小组件规格
 
-- **三个独立小组件**：`CodexQuotaWidget`、`CursorQuotaWidget`、`AntigravityQuotaWidget`，均支持 `systemSmall` 与 `systemMedium`
+- **四个独立小组件**：`CodexQuotaWidget`、`CursorQuotaWidget`、`AntigravityQuotaWidget`、`GeminiQuotaWidget`，均支持 `systemSmall` 与 `systemMedium`
 - **统一展示剩余百分比**，并在右键 →「编辑小组件」支持切换两种样式：
   - **圆环样式（默认）**：圆环进度圈、居中剩余百分比、窗口标签和重置提示。
   - **条形样式（Codex 风格）**：大号 `XX% 剩余` + 粗圆角胶囊进度条 + 左右双栏（Medium）/ 紧凑双行（Small）
@@ -138,7 +138,7 @@ stateDiagram-v2
    - 睡眠/锁屏暂停轮询，唤醒后自动刷新
 3. **功能闭环**：
    - 菜单栏启动即自动拉取 Codex、Antigravity、Cursor 与已登录的 Gemini 实时数据，支持手动「立即刷新」、设置刷新间隔、阈值通知、Gemini 会话管理与开机自启
-   - 桌面小组件库可搜到 `mac_tool` 三个小组件，添加后展示准确且可切换圆环/条形样式，Antigravity 可自定义模型分桶
+   - 桌面小组件库可搜到 `mac_tool` 四个小组件，添加后展示准确且可切换圆环/条形样式，Antigravity 可自定义模型分桶
 4. **自动化质量门禁**：
    - `swiftformat --lint .` 0 违规
    - `swiftlint --strict` 0 违规

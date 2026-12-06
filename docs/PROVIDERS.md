@@ -50,7 +50,8 @@
 - **凭据来源（ADR 0007 局部例外：自管钥匙串会话）**：
   - 不读取本地 Chrome Cookie，不逆向或硬编码本地 `Gemini.app` 私有密钥
   - 会话 Cookie 仅保存在 `mac_tool` 自管 macOS Keychain 条目（`com.sadlll.mac-tool.gemini-session`）与进程内存缓存中，不落盘到快照、日志或 `UserDefaults`
-  - 在设置页「账户关联」支持手动导入 Cookie（兼容 `Cookie:` 请求头或分号分隔键值对，校验 `__Secure-1PSID` / `__Secure-3PSID` / `SID`）与一键退出登录
+  - **主登录路径（按需原生 `WKWebView`）**：在设置页「账户关联」点击「登录 Gemini…」按需打开非持久化 `WKWebView` 窗口（严格限制导航与弹窗白名单为 Google / Gemini 认证域名），登录到达 `gemini.google.com/usage` 并保存认证 Cookie 后**立即关闭并销毁 `WKWebView` 与临时存储**，再异步触发额度同步，日常空闲不驻留任何 WebKit 进程
+  - **兜底与退出路径**：提供折叠的「高级：手动导入 Cookie」兜底入口（兼容 `Cookie:` 请求头或分号分隔键值对，校验 `__Secure-1PSID` / `__Secure-3PSID` / `SID`）与一键「退出登录」（清除自管钥匙串会话、调度器状态与共享快照）
 - **用量接口**：`GET https://gemini.google.com/usage`（非官方网页 SSR 接口，可能变化）
   - 后台轮询严格使用 `EphemeralHTTPClient(allowsCrossHostRedirects: false)`，域名白名单仅限 `gemini.google.com`，自动继承系统代理，不向外部登录域静默发起轮询请求
   - 解析 SSR HTML 中的 `<script type="application/json" data-bg3-relay-preload>` 预加载块（同时兼容直接传入同源 GraphQL JSON 响应），提取 `data.viewer.if_can_see_usage_limits.rpcs.getUsageInfo`，不依赖易变的静态 `query_signature` Hash

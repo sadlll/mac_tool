@@ -176,33 +176,39 @@ struct SettingsView: View {
     }
 
     private func isGeminiExpired(_ provider: ProviderID) -> Bool {
-        provider == .gemini && model.schedulerState.providers[.gemini]?.lastError == .unauthorized
+        guard provider == .gemini else {
+            return false
+        }
+        return GeminiSessionPresentation(runtimeState: model.schedulerState.providers[.gemini])
+            .menuBarState == .expired
     }
 
     private func credentialLabel(for provider: ProviderID) -> String {
         guard let runtime = model.schedulerState.providers[provider] else {
-            return "未检测"
+            return String(localized: "未检测")
         }
         if provider == .gemini {
-            switch runtime.credentialStatus {
-            case let .available(source):
-                if runtime.lastError == .unauthorized {
-                    return "会话已过期"
-                }
-                return "已登录（\(source)）"
-            case .missing:
-                return "未登录"
+            let presentation = GeminiSessionPresentation(runtimeState: runtime)
+            switch presentation.settingsStatus {
+            case .undetected:
+                return String(localized: "未检测")
+            case .unauthenticated:
+                return String(localized: "未登录")
+            case let .signedIn(source):
+                return String(localized: "已登录（\(source)）")
+            case .expired:
+                return String(localized: "会话已过期")
             case let .invalid(reason):
-                return "会话无效：\(reason)"
+                return String(localized: "会话无效：\(reason)")
             }
         }
         switch runtime.credentialStatus {
         case let .available(source):
-            return "已关联（\(source)）"
+            return String(localized: "已关联（\(source)）")
         case .missing:
-            return "未检测到凭据"
+            return String(localized: "未检测到凭据")
         case let .invalid(reason):
-            return "无效：\(reason)"
+            return String(localized: "无效：\(reason)")
         }
     }
 }

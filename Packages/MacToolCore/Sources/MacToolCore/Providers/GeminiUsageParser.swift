@@ -51,16 +51,43 @@ public struct GeminiUsageParser: Sendable {
         throw ProviderError.unsupportedFormat("未在 Gemini 用量响应中找到有效的 getUsageInfo 额度数据")
     }
 
-    /// 判断 HTML 文本是否指向 Google 登录跳转页。
+    /// 判断 HTML 文本是否指向 Google 登录跳转页或登录表单页。
     static func looksLikeSignInHTML(_ html: String) -> Bool {
         let lowercased = html.lowercased()
-        let markers = [
+
+        // 已登录的 Gemini 应用壳即便包含侧边栏账号菜单链接，也属于格式变更而非登录态失效。
+        let geminiAppShellMarkers = [
+            "bardchatui",
+            "data-bg3-relay-preload",
+        ]
+        if geminiAppShellMarkers.contains(where: { lowercased.contains($0) }) {
+            return false
+        }
+
+        let hasSignInForm = lowercased.contains("id=\"identifierid\"")
+            || lowercased.contains("name=\"identifier\"")
+            || (
+                lowercased.contains("<form") && (
+                    lowercased.contains("accounts.google.com/v3/signin")
+                        || lowercased.contains("accounts.google.com/servicelogin")
+                        || lowercased.contains("accounts.google.com/interactivelogin")
+                )
+            )
+        if hasSignInForm {
+            return true
+        }
+
+        // 含 WIZ_global_data 且不存在登录表单时，避免将已登录页面中的 AccountChooser / SignOutOptions 误判为登录页。
+        if lowercased.contains("wiz_global_data") {
+            return false
+        }
+
+        let directSignInMarkers = [
             "accounts.google.com/servicelogin",
             "accounts.google.com/v3/signin",
             "accounts.google.com/interactivelogin",
-            "accounts.google.com/accountchooser",
         ]
-        return markers.contains { lowercased.contains($0) }
+        return directSignInMarkers.contains { lowercased.contains($0) }
     }
 
     private func makeSnapshot(from payload: GeminiUsageInfoPayload, fetchedAt: Date) throws -> UsageSnapshot {

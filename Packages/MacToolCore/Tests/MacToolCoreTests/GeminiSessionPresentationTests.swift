@@ -3,11 +3,12 @@ import MacToolCore
 import XCTest
 
 final class GeminiSessionPresentationTests: XCTestCase {
-    func testGeminiSessionPresentationMapsMenuBarAndSignOutStates() {
+    func testGeminiSessionPresentationMapsMissingExpiredAndInvalidStates() {
         let missing = GeminiSessionPresentation(
             runtimeState: ProviderRuntimeState(provider: .gemini, credentialStatus: .missing)
         )
         XCTAssertEqual(missing.menuBarState, .unauthenticated)
+        XCTAssertEqual(missing.settingsStatus, .unauthenticated)
         XCTAssertTrue(missing.showsLoginGuidance)
         XCTAssertFalse(missing.canSignOut)
 
@@ -20,6 +21,7 @@ final class GeminiSessionPresentationTests: XCTestCase {
             )
         )
         XCTAssertEqual(expired.menuBarState, .expired)
+        XCTAssertEqual(expired.settingsStatus, .expired)
         XCTAssertTrue(expired.showsLoginGuidance)
         XCTAssertTrue(expired.canSignOut)
 
@@ -30,9 +32,12 @@ final class GeminiSessionPresentationTests: XCTestCase {
             )
         )
         XCTAssertEqual(invalid.menuBarState, .invalidSession)
+        XCTAssertEqual(invalid.settingsStatus, .invalid(reason: "格式错误"))
         XCTAssertTrue(invalid.showsLoginGuidance)
         XCTAssertTrue(invalid.canSignOut)
+    }
 
+    func testGeminiSessionPresentationMapsHealthyErrorAndUnloadedStates() {
         let networkIssue = GeminiSessionPresentation(
             runtimeState: ProviderRuntimeState(
                 provider: .gemini,
@@ -42,6 +47,7 @@ final class GeminiSessionPresentationTests: XCTestCase {
             )
         )
         XCTAssertEqual(networkIssue.menuBarState, .error("网络请求失败：超时"))
+        XCTAssertEqual(networkIssue.settingsStatus, .signedIn(source: "mac_tool 钥匙串"))
         XCTAssertFalse(networkIssue.showsLoginGuidance)
         XCTAssertTrue(networkIssue.canSignOut)
 
@@ -52,11 +58,13 @@ final class GeminiSessionPresentationTests: XCTestCase {
             )
         )
         XCTAssertEqual(healthy.menuBarState, .healthy)
+        XCTAssertEqual(healthy.settingsStatus, .signedIn(source: "mac_tool 钥匙串"))
         XCTAssertFalse(healthy.showsLoginGuidance)
         XCTAssertTrue(healthy.canSignOut)
 
         let unloaded = GeminiSessionPresentation(runtimeState: nil)
         XCTAssertEqual(unloaded.menuBarState, .healthy)
+        XCTAssertEqual(unloaded.settingsStatus, .undetected)
         XCTAssertFalse(unloaded.showsLoginGuidance)
         XCTAssertFalse(unloaded.canSignOut)
     }

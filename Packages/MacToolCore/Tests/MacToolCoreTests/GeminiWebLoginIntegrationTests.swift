@@ -13,17 +13,21 @@ final class GeminiWebLoginIntegrationTests: XCTestCase {
         XCTAssertEqual(initialState.providers[.gemini]?.credentialStatus, .missing)
         XCTAssertNil(initialState.providers[.gemini]?.snapshot)
 
-        // 2. 完成网页登录：写入会话并立即触发刷新与共享快照同步
-        await harness.coordinator.beginLogin()
+        // 2. 完成网页登录：写入会话并立即返回 .completed，销毁窗口后再触发异步刷新与共享快照同步
+        let attemptID = await harness.coordinator.beginLogin()
         let result = try await harness.coordinator.evaluateNavigation(
             url: URL(string: "https://gemini.google.com/usage"),
             cookies: [
                 makeTestCookie(name: "__Secure-1PSID", value: "fake-psid-e2e", domain: ".google.com", path: "/"),
                 makeTestCookie(name: "__Secure-1PSIDTS", value: "fake-ts-e2e", domain: "gemini.google.com", path: "/"),
-            ]
+            ],
+            attemptID: attemptID
         )
         XCTAssertEqual(result, .completed)
+        let reloadsBeforeRefresh = await harness.widgetReloads.refreshCount
+        XCTAssertEqual(reloadsBeforeRefresh, 0)
 
+        await harness.coordinator.refreshAfterLogin()
         let syncedState = await harness.scheduler.currentState()
         XCTAssertEqual(syncedState.providers[.gemini]?.snapshot?.planName, "Pro")
         XCTAssertEqual(syncedState.providers[.gemini]?.snapshot?.primaryWindow?.id, "session_5h")
@@ -33,8 +37,8 @@ final class GeminiWebLoginIntegrationTests: XCTestCase {
         XCTAssertEqual(reloadsAfterLogin, 1)
 
         // 3. 再次打开登录窗口并中途取消：不覆盖既有会话与快照
-        await harness.coordinator.beginLogin()
-        await harness.coordinator.cancelLogin()
+        let cancelAttemptID = await harness.coordinator.beginLogin()
+        await harness.coordinator.cancelLogin(attemptID: cancelAttemptID)
         XCTAssertEqual(
             try harness.sessionStore.loadCookieHeader(),
             "__Secure-1PSID=fake-psid-e2e; __Secure-1PSIDTS=fake-ts-e2e"

@@ -6,11 +6,7 @@ import Foundation
 /// 后台轮询严格使用 ephemeral `URLSession` 且禁止跨域名静默重定向，域名白名单仅限 `gemini.google.com`。
 public struct GeminiProvider: UsageProvider {
     /// Gemini 用量页地址（仅发往官方域名 `gemini.google.com`）。
-    public static let usageEndpoint = URL(string: "https://gemini.google.com/usage")
-
-    private static let browserUserAgent =
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
-            + "(KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+    public static let usageEndpoint = GeminiWebSessionDefaults.usageURL
 
     public let id: ProviderID = .gemini
 
@@ -50,7 +46,7 @@ public struct GeminiProvider: UsageProvider {
             forHTTPHeaderField: "Accept"
         )
         request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
-        request.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(GeminiWebSessionDefaults.browserUserAgent, forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: HTTPURLResponse

@@ -99,6 +99,61 @@ final class GeminiUsageParserTests: XCTestCase {
         }
     }
 
+    func testUsageParserDistinguishesSignInPageFromLoggedInFormatChangeWithAccountLinks() {
+        let fetchedAt = Date(timeIntervalSince1970: 1_796_560_000)
+
+        let googleSignInFormHTML = Data(
+            """
+            <!doctype html>
+            <html>
+            <head><title>Sign in - Google Accounts</title></head>
+            <body>
+            <script>window.WIZ_global_data = {"nQyAE":{}};</script>
+            <form action="https://accounts.google.com/v3/signin/identifier" method="post">
+              <input id="identifierId" name="identifier" type="email">
+            </form>
+            </body>
+            </html>
+            """.utf8
+        )
+        XCTAssertThrowsError(try GeminiUsageParser().parse(data: googleSignInFormHTML, fetchedAt: fetchedAt)) { err in
+            XCTAssertEqual(err as? ProviderError, .unauthorized)
+        }
+
+        let loggedInBardShellChangedPreloadHTML = Data(
+            """
+            <!doctype html>
+            <html>
+            <head><script src="/_/BardChatUi/static/app.js"></script></head>
+            <body>
+              <a href="https://accounts.google.com/SignOutOptions?hl=zh-CN">退出</a>
+              <a href="https://accounts.google.com/AccountChooser?continue=https://gemini.google.com/usage">切换账号</a>
+              <script type="application/json" data-bg3-relay-preload>
+                {"events":[{"chunk":"{\\"data\\":{\\"v2\\":true}}"}]}
+              </script>
+            </body>
+            </html>
+            """.utf8
+        )
+        assertThrowsUnsupportedFormat(loggedInBardShellChangedPreloadHTML, fetchedAt: fetchedAt)
+
+        let loggedInWizPageWithAccountSwitcherHTML = Data(
+            """
+            <!doctype html>
+            <html>
+            <head><title>Gemini</title></head>
+            <body>
+              <script>window.WIZ_global_data = {"cfb2h":"gemini.usage"};</script>
+              <a href="https://accounts.google.com/SignOutOptions?hl=zh-CN">Sign out</a>
+              <a href="https://accounts.google.com/AccountChooser?continue=https://gemini.google.com/usage">Switch</a>
+              <main><div>Usage format changed</div></main>
+            </body>
+            </html>
+            """.utf8
+        )
+        assertThrowsUnsupportedFormat(loggedInWizPageWithAccountSwitcherHTML, fetchedAt: fetchedAt)
+    }
+
     private func assertThrowsUnsupportedFormat(_ data: Data, fetchedAt: Date) {
         XCTAssertThrowsError(try GeminiUsageParser().parse(data: data, fetchedAt: fetchedAt)) { err in
             if case .unsupportedFormat = err as? ProviderError {

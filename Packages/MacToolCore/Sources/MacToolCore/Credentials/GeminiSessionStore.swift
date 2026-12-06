@@ -179,8 +179,11 @@ public enum GeminiCookieParser: Sendable {
         if ignoredAttributeNames.contains(name.lowercased()) {
             return nil
         }
-        guard isValidCookieName(name), !value.isEmpty else {
-            throw ProviderError.credentialInvalid("Cookie 包含空值或非法名称")
+        guard isValidCookieName(name) else {
+            throw ProviderError.credentialInvalid("Cookie 包含非法名称")
+        }
+        guard !value.isEmpty else {
+            return nil
         }
         return (name, value)
     }

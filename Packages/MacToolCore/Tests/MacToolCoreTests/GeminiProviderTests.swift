@@ -72,6 +72,15 @@ final class GeminiProviderTests: XCTestCase {
         XCTAssertEqual(normalizedPlain, "SID=fake-sid-001; __Secure-1PSID=new-val")
     }
 
+    func testCookieParserSkipsEmptyValuePairsWhileValidatingRemainingAuthCookies() throws {
+        let withEmptyPairs = "AEC=; __Secure-1PSID=fake-psid-val; EMPTY_ONLY=  ; __Secure-1PSIDTS=fake-ts-val2"
+        let normalized = try GeminiCookieParser.parseAndNormalize(withEmptyPairs)
+        XCTAssertEqual(
+            normalized,
+            "__Secure-1PSID=fake-psid-val; __Secure-1PSIDTS=fake-ts-val2"
+        )
+    }
+
     func testCookieParserRejectsEmptyMalformedAndNonGoogleCookies() {
         let invalidInputs = [
             "",
@@ -80,6 +89,7 @@ final class GeminiProviderTests: XCTestCase {
             "not-a-cookie-pair",
             "foo=bar; baz=qux",
             "__Secure-1PSID=",
+            "bad name=; __Secure-1PSID=valid",
             "__Secure-1PSID=abc\r\nX-Injected: 1",
         ]
 

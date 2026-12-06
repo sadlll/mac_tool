@@ -3,6 +3,7 @@ import MacToolCore
 import SwiftUI
 
 struct MenuBarContentView: View {
+    @Environment(\.openSettings) private var openSettings
     @Bindable var model: AppModel
 
     var body: some View {
@@ -27,8 +28,10 @@ struct MenuBarContentView: View {
                 ProviderStatusRow(
                     provider: provider,
                     runtimeState: model.schedulerState.providers[provider],
-                    onSelectAccountsTab: {
+                    onOpenAccountsSettings: {
                         model.selectedSettingsTab = .accounts
+                        openSettings()
+                        NSApplication.shared.activate(ignoringOtherApps: true)
                     }
                 )
             }
@@ -67,7 +70,7 @@ struct MenuBarContentView: View {
 private struct ProviderStatusRow: View {
     let provider: ProviderID
     let runtimeState: ProviderRuntimeState?
-    let onSelectAccountsTab: () -> Void
+    let onOpenAccountsSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -104,16 +107,11 @@ private struct ProviderStatusRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if showsGeminiLoginLink {
                         Spacer(minLength: 4)
-                        SettingsLink {
-                            Text("前往设置登录")
-                                .font(.caption)
+                        Button("前往设置登录") {
+                            onOpenAccountsSettings()
                         }
+                        .font(.caption)
                         .buttonStyle(.link)
-                        .simultaneousGesture(
-                            TapGesture().onEnded {
-                                onSelectAccountsTab()
-                            }
-                        )
                     }
                 }
             }

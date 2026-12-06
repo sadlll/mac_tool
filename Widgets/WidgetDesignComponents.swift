@@ -15,8 +15,13 @@ enum WidgetDisplayStyle: String, AppEnum {
     ]
 }
 
+/// 支持圆环 / 条形样式切换的单服务小组件配置意图协议。
+protocol StyledWidgetConfigurationIntent: WidgetConfigurationIntent {
+    var style: WidgetDisplayStyle { get }
+}
+
 /// Codex 小组件样式配置意图。
-struct CodexWidgetConfigurationIntent: WidgetConfigurationIntent {
+struct CodexWidgetConfigurationIntent: StyledWidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Codex 小组件样式"
     static let description: IntentDescription? = IntentDescription("切换圆环样式或 Codex 风格条形样式。")
 
@@ -25,7 +30,7 @@ struct CodexWidgetConfigurationIntent: WidgetConfigurationIntent {
 }
 
 /// Cursor 小组件样式配置意图。
-struct CursorWidgetConfigurationIntent: WidgetConfigurationIntent {
+struct CursorWidgetConfigurationIntent: StyledWidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Cursor 小组件样式"
     static let description: IntentDescription? = IntentDescription("切换圆环样式或 Codex 风格条形样式。")
 
@@ -34,7 +39,7 @@ struct CursorWidgetConfigurationIntent: WidgetConfigurationIntent {
 }
 
 /// Gemini 小组件样式配置意图。
-struct GeminiWidgetConfigurationIntent: WidgetConfigurationIntent {
+struct GeminiWidgetConfigurationIntent: StyledWidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Gemini 小组件样式"
     static let description: IntentDescription? = IntentDescription("切换圆环样式或 Codex 风格条形样式。")
 
