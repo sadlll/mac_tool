@@ -4,6 +4,14 @@ import Observation
 import SwiftUI
 import WidgetKit
 
+/// 设置窗口标签页标识。
+enum SettingsTab: Hashable {
+    case general
+    case alerts
+    case accounts
+    case updates
+}
+
 /// 主应用状态模型，桥接统一调度器、电源监听、通知服务与 SwiftUI 界面。
 @MainActor
 @Observable
@@ -16,6 +24,10 @@ final class AppModel {
 
     /// 调度器发布的最新状态。
     var schedulerState = SchedulerState()
+    /// 设置窗口当前选中的标签页。
+    var selectedSettingsTab: SettingsTab = .general
+    /// 是否正在展示按需创建的 Gemini 网页登录窗口。
+    private(set) var isGeminiWebLoginActive = false
 
     let settings: SettingsStore
     let updater: UpdateController
@@ -23,6 +35,8 @@ final class AppModel {
     private let powerMonitor = WorkspacePowerMonitor()
     private let notificationService = QuotaNotificationService()
     private var scheduler: UsageScheduler?
+    private var geminiLoginCoordinator: GeminiWebLoginCoordinator?
+    private var geminiWebLoginController: GeminiWebLoginWindowController?
     private var hasStarted = false
 
     init(
@@ -116,16 +130,51 @@ final class AppModel {
         await scheduler?.updateAlertSettings(alertSettings)
     }
 
-    /// 导入 Gemini 网页会话 Cookie 并立即刷新 Gemini 额度。
-    func importGeminiCookie(_ rawInput: String) async throws {
-        try geminiSessionStore.saveCookieHeader(rawInput)
-        await scheduler?.refreshProvider(.gemini)
+    /// 按需弹出原生 `WKWebView` 登录窗口；登录完成或取消后自动销毁窗口与 WebKit 资源。
+    func presentGeminiWebLogin(onOutcome: @escaping (GeminiWebLoginOutcome) -> Void) {
+        if let controller = geminiWebLoginController {
+            controller.present()
+            return
+        }
+
+        let coordinator = resolveGeminiLoginCoordinator()
+        isGeminiWebLoginActive = true
+        let controller = GeminiWebLoginWindowController(coordinator: coordinator) { [weak self] outcome in
+            self?.geminiWebLoginController = nil
+            self?.isGeminiWebLoginActive = false
+            onOutcome(outcome)
+        }
+        geminiWebLoginController = controller
+        controller.present()
     }
 
-    /// 退出 Gemini 登录：清除自管钥匙串会话并清理运行时状态与共享快照。
+    /// 导入 Gemini 网页会话 Cookie 并立即刷新 Gemini 额度。
+    func importGeminiCookie(_ rawInput: String) async throws {
+        geminiWebLoginController?.cancelAndClose()
+        try await resolveGeminiLoginCoordinator().importManualCookie(rawInput)
+    }
+
+    /// 退出 Gemini 登录：关闭可能打开的登录窗口、清除自管钥匙串会话并清理运行时状态与共享快照。
     func signOutGemini() async throws {
-        try geminiSessionStore.clearSession()
-        await scheduler?.clearProviderState(for: .gemini)
+        geminiWebLoginController?.cancelAndClose()
+        try await resolveGeminiLoginCoordinator().signOut()
+    }
+
+    private func resolveGeminiLoginCoordinator() -> GeminiWebLoginCoordinator {
+        if let existing = geminiLoginCoordinator {
+            return existing
+        }
+        let coordinator = GeminiWebLoginCoordinator(
+            sessionStore: geminiSessionStore,
+            onRefreshGemini: { @MainActor [weak self] in
+                await self?.scheduler?.refreshProvider(.gemini)
+            },
+            onClearGeminiState: { @MainActor [weak self] in
+                await self?.scheduler?.clearProviderState(for: .gemini)
+            }
+        )
+        geminiLoginCoordinator = coordinator
+        return coordinator
     }
 }
 
@@ -150,190 +199,5 @@ struct MacToolApp: App {
         Settings {
             SettingsView(settings: model.settings, model: model, updater: model.updater)
         }
-    }
-}
-
-struct MenuBarContentView: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("mac_tool")
-                    .font(.headline)
-                Spacer()
-                if model.schedulerState.isRefreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if model.schedulerState.isPaused {
-                    Text("已暂停")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Divider()
-
-            ForEach(ProviderID.allCases) { provider in
-                ProviderStatusRow(
-                    provider: provider,
-                    runtimeState: model.schedulerState.providers[provider]
-                )
-            }
-
-            Divider()
-
-            HStack(spacing: 12) {
-                Button("立即刷新") {
-                    Task {
-                        await model.refreshNow()
-                    }
-                }
-                .disabled(model.schedulerState.isRefreshing)
-
-                Spacer()
-
-                Button("检查更新…") {
-                    model.updater.checkForUpdates()
-                }
-
-                SettingsLink {
-                    Text("设置…")
-                }
-
-                Button("退出") {
-                    NSApplication.shared.terminate(nil)
-                }
-            }
-            .buttonStyle(.borderless)
-        }
-        .padding(14)
-        .frame(width: 320)
-    }
-}
-
-private struct ProviderStatusRow: View {
-    let provider: ProviderID
-    let runtimeState: ProviderRuntimeState?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(provider.displayName)
-                    .font(.subheadline.weight(.medium))
-                if let planName = runtimeState?.snapshot?.planName {
-                    Text(planName)
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(.quaternary, in: Capsule())
-                }
-                Spacer()
-                if let fetchedAt = runtimeState?.snapshot?.fetchedAt {
-                    let time = Text(fetchedAt, format: .dateTime.month(.defaultDigits).day().hour().minute())
-                    Text("上次成功 \(time)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: true, vertical: false)
-                } else if refreshIssue == nil {
-                    Text("暂未同步")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-
-            if let refreshIssue {
-                Text(refreshIssue)
-                    .font(.caption)
-                    .foregroundStyle(isCalmMissingGemini ? Color.secondary : Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let snapshot = runtimeState?.snapshot {
-                if !snapshot.modelQuotas.isEmpty {
-                    ForEach(snapshot.modelQuotas) { modelQuota in
-                        quotaProgressRow(
-                            title: modelQuota.modelName,
-                            remainingPercentage: modelQuota.remainingPercentage,
-                            resetAt: modelQuota.resetAt
-                        )
-                    }
-                } else {
-                    ForEach(snapshot.quotaWindows) { window in
-                        quotaProgressRow(
-                            title: window.label,
-                            remainingPercentage: window.remainingPercentage,
-                            resetAt: window.resetAt
-                        )
-                    }
-                }
-                if provider == .gemini, let summary = snapshot.billingSummary, !summary.isEmpty {
-                    Text(summary)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    private var isCalmMissingGemini: Bool {
-        provider == .gemini && runtimeState?.credentialStatus == .missing
-    }
-
-    private var refreshIssue: LocalizedStringKey? {
-        switch runtimeState?.credentialStatus {
-        case .missing:
-            return provider == .gemini ? "未登录 Gemini" : "未检测到凭据"
-        case .invalid:
-            return provider == .gemini ? "Gemini 会话无效，请在设置中重新导入" : "凭据无效，请在原工具中重新登录"
-        case .available:
-            if provider == .gemini, runtimeState?.lastError == .unauthorized {
-                return "登录已过期，请在设置中重新登录"
-            }
-            guard let message = runtimeState?.lastErrorMessage else {
-                return nil
-            }
-            return "拉取失败：\(message)"
-        case nil:
-            return nil
-        }
-    }
-
-    private func quotaProgressRow(title: String, remainingPercentage: Double, resetAt: Date?) -> some View {
-        let color = progressColor(forRemaining: remainingPercentage)
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Text("剩 \(Int(remainingPercentage.rounded()))%")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(color)
-                if let resetAt, resetAt > Date() {
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Text(resetAt, style: .relative)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            ProgressView(value: remainingPercentage, total: 100)
-                .tint(color)
-        }
-    }
-
-    private func progressColor(forRemaining remainingPercentage: Double) -> Color {
-        if remainingPercentage <= 5 {
-            return .red
-        }
-        if remainingPercentage <= 20 {
-            return .orange
-        }
-        return .accentColor
     }
 }

@@ -187,17 +187,35 @@ public enum GeminiCookieParser: Sendable {
 
     /// 过滤并格式化适用于 `gemini.google.com` 的 `HTTPCookie` 列表。
     public static func format(cookies: [HTTPCookie], referenceDate: Date = Date()) throws -> String {
-        let relevantPairs = cookies.compactMap { cookie -> String? in
-            guard isAllowedGeminiCookieDomain(cookie.domain) else {
-                return nil
+        let filtered = cookies.filter { cookie in
+            guard isAllowedGeminiCookieDomain(cookie.domain),
+                  isAllowedGeminiCookiePath(cookie.path)
+            else {
+                return false
             }
             if let expiresDate = cookie.expiresDate, expiresDate <= referenceDate {
-                return nil
+                return false
             }
-            guard !cookie.name.isEmpty, !cookie.value.isEmpty else {
-                return nil
+            let name = cookie.name.trimmingCharacters(in: .whitespaces)
+            let value = cookie.value.trimmingCharacters(in: .whitespaces)
+            guard isValidCookieName(name),
+                  !value.isEmpty,
+                  !containsControlCharacters(value),
+                  !value.contains(";")
+            else {
+                return false
             }
-            return "\(cookie.name)=\(cookie.value)"
+            return true
+        }
+
+        // 先保留宽泛的 .google.com，再用更具体的 gemini.google.com 覆盖同名 Cookie。
+        let orderedCookies = filtered.filter { normalizedDomain($0.domain) == "google.com" }
+            + filtered.filter { normalizedDomain($0.domain) == "gemini.google.com" }
+
+        let relevantPairs = orderedCookies.map { cookie in
+            let name = cookie.name.trimmingCharacters(in: .whitespaces)
+            let value = cookie.value.trimmingCharacters(in: .whitespaces)
+            return "\(name)=\(value)"
         }
         return try parseAndNormalize(relevantPairs.joined(separator: "; "))
     }
@@ -227,11 +245,24 @@ public enum GeminiCookieParser: Sendable {
         }
     }
 
-    private static func isAllowedGeminiCookieDomain(_ rawDomain: String) -> Bool {
-        let normalized = rawDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func normalizedDomain(_ rawDomain: String) -> String {
+        rawDomain.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    }
+
+    private static func isAllowedGeminiCookieDomain(_ rawDomain: String) -> Bool {
+        let normalized = normalizedDomain(rawDomain)
         return normalized == "google.com" || normalized == "gemini.google.com"
+    }
+
+    private static func isAllowedGeminiCookiePath(_ rawPath: String) -> Bool {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "/" {
+            return true
+        }
+        let lowercased = trimmed.lowercased()
+        return lowercased == "/usage" || lowercased.hasPrefix("/usage/")
     }
 }
 

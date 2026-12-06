@@ -62,6 +62,7 @@ targets:
     dependencies:
       - package: MacToolCore
       - package: Sparkle
+      - sdk: WebKit.framework
       - target: MacToolWidgets
         embed: true
         codeSign: true

@@ -8,28 +8,32 @@ struct SettingsView: View {
     @Bindable var updater: UpdateController
 
     var body: some View {
-        TabView {
+        TabView(selection: $model.selectedSettingsTab) {
             generalTab
                 .tabItem {
                     Label("通用", systemImage: "gearshape")
                 }
+                .tag(SettingsTab.general)
 
             alertsTab
                 .tabItem {
                     Label("提醒", systemImage: "bell")
                 }
+                .tag(SettingsTab.alerts)
 
             accountsTab
                 .tabItem {
                     Label("账户关联", systemImage: "person.badge.key")
                 }
+                .tag(SettingsTab.accounts)
 
             updatesTab
                 .tabItem {
                     Label("更新", systemImage: "arrow.down.circle")
                 }
+                .tag(SettingsTab.updates)
         }
-        .frame(width: 480, height: 390)
+        .frame(width: 480, height: 440)
         .padding(16)
     }
 
