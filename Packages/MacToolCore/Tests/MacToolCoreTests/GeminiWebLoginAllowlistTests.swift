@@ -3,6 +3,34 @@ import MacToolCore
 import XCTest
 
 final class GeminiWebLoginAllowlistTests: XCTestCase {
+    func testLoginURLStartsAtGoogleServiceLoginContinuingToGeminiUsage() throws {
+        let loginURL = try XCTUnwrap(GeminiWebLoginCoordinator.loginURL)
+        let components = try XCTUnwrap(URLComponents(url: loginURL, resolvingAgainstBaseURL: false))
+
+        XCTAssertEqual(components.scheme, "https")
+        XCTAssertEqual(components.host, "accounts.google.com")
+        XCTAssertEqual(components.path, "/ServiceLogin")
+        XCTAssertEqual(
+            components.queryItems?.first(where: { $0.name == "continue" })?.value,
+            "https://gemini.google.com/usage"
+        )
+        XCTAssertTrue(
+            GeminiWebLoginCoordinator.isAllowedInteractiveNavigationURL(loginURL, isMainFrame: true)
+        )
+    }
+
+    func testShouldIgnoreNavigationErrorFiltersBenignCancellationsOnly() {
+        let urlCancelled = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)
+        let webKitInterrupted = NSError(domain: "WebKitErrorDomain", code: 102)
+        let timedOut = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        let proxyFailed = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)
+
+        XCTAssertTrue(GeminiWebLoginCoordinator.shouldIgnoreNavigationError(urlCancelled))
+        XCTAssertTrue(GeminiWebLoginCoordinator.shouldIgnoreNavigationError(webKitInterrupted))
+        XCTAssertFalse(GeminiWebLoginCoordinator.shouldIgnoreNavigationError(timedOut))
+        XCTAssertFalse(GeminiWebLoginCoordinator.shouldIgnoreNavigationError(proxyFailed))
+    }
+
     func testIsAllowedMainFrameHostAllowsOnlyTrustedGoogleAuthHosts() {
         let allowedHosts = [
             "gemini.google.com",
