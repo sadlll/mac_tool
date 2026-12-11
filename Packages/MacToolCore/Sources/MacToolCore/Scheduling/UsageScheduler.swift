@@ -25,6 +25,7 @@ public actor UsageScheduler {
     private var providerGenerations: [ProviderID: UInt64] = [:]
     private var pollingTask: Task<Void, Never>?
     private var dailyRefreshTask: Task<Void, Never>?
+    private var dailyRefreshSchedule = DailyRefreshSchedule()
     private var activeRefresh: ActiveRefresh?
     private var immediateRefreshPending = false
 
@@ -228,17 +229,18 @@ private extension UsageScheduler {
     func restartDailyRefreshLoop() {
         dailyRefreshTask?.cancel()
         dailyRefreshTask = Task { [weak self, nowProvider, dailyRefreshSleep] in
-            await DailyRefreshSchedule.run(now: nowProvider, sleep: dailyRefreshSleep) { [weak self] in
-                await self?.performDailyRefresh()
+            await DailyRefreshSchedule.run(now: nowProvider, sleep: dailyRefreshSleep) { [weak self] slot in
+                await self?.performDailyRefresh(for: slot)
             }
         }
     }
 
-    func performDailyRefresh() async {
+    func performDailyRefresh(for slot: DateComponents) async {
         // 全量刷新进行中可直接合并，单 Provider 刷新结束后仍需执行全量刷新。
         while !Task.isCancelled, let activeRefresh, !activeRefresh.coversAllProviders {
             await activeRefresh.task.value
         }
+        guard !Task.isCancelled, dailyRefreshSchedule.claim(slot) else { return }
         await performScheduledRefresh()
     }
 

@@ -57,4 +57,75 @@ final class UsageSchedulerDailyRefreshTests: XCTestCase {
         XCTAssertEqual(middayFetches, 2)
         await scheduler.stop()
     }
+
+    func testRewindingTheClockDoesNotRefreshTheSameSlotAgain() async throws {
+        let calendar = Calendar.current
+        let baseDate = try XCTUnwrap(calendar.date(bySettingHour: 6, minute: 59, second: 59, of: Date()))
+        let clock = SchedulerMutableClock(baseDate)
+        let inFlight = XCTestExpectation(description: "Manual refresh is in progress")
+        let clockWait = DailyRefreshTestWait()
+        let codex = SchedulerSuspendedUsageProvider { inFlight.fulfill() }
+        let cursor = SchedulerMockUsageProvider(
+            id: .cursor,
+            result: .success(UsageSnapshot(provider: .cursor, fetchedAt: baseDate))
+        )
+        let scheduler = UsageScheduler(
+            providers: [codex, cursor],
+            store: nil,
+            nowProvider: { clock.now() },
+            dailyRefreshSleep: { try await clockWait.sleep(for: $0) }
+        )
+        let manualRefresh = Task { await scheduler.refreshNow() }
+        await fulfillment(of: [inFlight], timeout: 2)
+        await scheduler.start()
+        await fulfillment(of: [clockWait.morning], timeout: 2)
+        clock.advance(by: 1)
+        clockWait.firstTick.yield()
+        await fulfillment(of: [clockWait.midday], timeout: 2)
+        await codex.finishFirstFetch()
+        await manualRefresh.value
+
+        clock.advance(by: -2)
+        await scheduler.systemClockDidChange()
+        await fulfillment(of: [clockWait.replayedMorning], timeout: 2)
+        clock.advance(by: 3)
+        clockWait.secondTick.yield()
+        await fulfillment(of: [clockWait.middayAfterRewind], timeout: 2)
+
+        let fetches = await cursor.fetchCount
+        XCTAssertEqual(fetches, 1)
+        await scheduler.stop()
+    }
+}
+
+private final class DailyRefreshTestWait: Sendable {
+    let morning = XCTestExpectation(description: "Waiting one second for 07:00")
+    let midday = XCTestExpectation(description: "Waiting for 12:30")
+    let replayedMorning = XCTestExpectation(description: "Waiting two seconds for 07:00 after clock rewind")
+    let middayAfterRewind = XCTestExpectation(description: "Waiting for 12:30 after clock rewind")
+    let (firstSleep, firstTick) = AsyncStream<Void>.makeStream()
+    let (secondSleep, secondTick) = AsyncStream<Void>.makeStream()
+
+    func sleep(for duration: Duration) async throws {
+        switch duration {
+        case .seconds(1):
+            morning.fulfill()
+            var iterator = firstSleep.makeAsyncIterator()
+            _ = await iterator.next()
+        case .seconds(2):
+            replayedMorning.fulfill()
+            var iterator = secondSleep.makeAsyncIterator()
+            _ = await iterator.next()
+        case .seconds(19800):
+            midday.fulfill()
+            try await Task.sleep(for: duration)
+        case .seconds(19799):
+            middayAfterRewind.fulfill()
+            try await Task.sleep(for: duration)
+        default:
+            XCTFail("Unexpected wait: \(duration)")
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
+    }
 }
