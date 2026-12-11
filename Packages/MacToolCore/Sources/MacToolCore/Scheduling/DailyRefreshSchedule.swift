@@ -26,6 +26,12 @@ struct DailyRefreshSchedule {
         }.min()
     }
 
+    /// 将默认异步等待留在定义模块，规避 Swift 6.3 的跨模块调用帧问题（swiftlang/swift#92017）。
+    static func sleep(for duration: Duration) async throws {
+        let clock = ContinuousClock()
+        try await clock.sleep(until: clock.now.advanced(by: duration))
+    }
+
     static func run(
         now: @Sendable () -> Date,
         sleep: @Sendable (Duration) async throws -> Void,

@@ -38,7 +38,7 @@ public actor UsageScheduler {
         backoffPolicy: RetryBackoffPolicy = RetryBackoffPolicy(),
         thresholdEvaluator: ThresholdEvaluator = ThresholdEvaluator(),
         nowProvider: @escaping @Sendable () -> Date = { Date() },
-        dailyRefreshSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        dailyRefreshSleep: (@Sendable (Duration) async throws -> Void)? = nil,
         onStateChange: @escaping @Sendable (SchedulerState) async -> Void = { _ in },
         onAlert: @escaping @Sendable (QuotaAlertEvent) async -> Void = { _ in },
         onReloadWidgets: @escaping @Sendable () async -> Void = {}
@@ -54,7 +54,7 @@ public actor UsageScheduler {
         self.backoffPolicy = backoffPolicy
         self.thresholdEvaluator = thresholdEvaluator
         self.nowProvider = nowProvider
-        self.dailyRefreshSleep = dailyRefreshSleep
+        self.dailyRefreshSleep = dailyRefreshSleep ?? { try await DailyRefreshSchedule.sleep(for: $0) }
         self.onStateChange = onStateChange
         self.onAlert = onAlert
         self.onReloadWidgets = onReloadWidgets
