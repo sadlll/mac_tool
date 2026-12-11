@@ -85,7 +85,7 @@ Cursor 额外通过同一域名的 `DashboardService/GetSandUsageStatus` 读取 
 stateDiagram-v2
     [*] --> Idle
     Idle --> Running: start() / 加载本地缓存并立即刷新
-    Running --> Refreshing: 定时器到期 / refreshNow()
+    Running --> Refreshing: 轮询到期 / 每日定时 / refreshNow()
     Refreshing --> Running: 逐个 Provider 更新缓存 + 触发 WidgetCenter
     Running --> Paused: 系统睡眠 / 熄屏 / 锁屏
     Paused --> Running: 系统唤醒 / 亮屏 / 解锁 (立即刷新一次)
@@ -93,6 +93,8 @@ stateDiagram-v2
 ```
 
 - 默认轮询间隔：5 分钟（可选 1 / 5 / 15 / 30 分钟）
+- 应用运行且调度未暂停时，另在 Mac 本地时间 07:00、12:30、18:00 尝试刷新所有具备可用凭据的 Provider。系统时间或时区变化后重算下一时点，跳过已错过的时点，启动和唤醒仍按原流程刷新。
+- 每日定时与正在进行的全量刷新合并，若只有单个 Provider 正在刷新则等待结束再执行全量刷新。每日定时遵守各 Provider 的退避规则，并沿用每个 Provider 仅保存最新成功用量快照的缓存契约。
 - 单 Provider 连续失败 `n` 次后进入指数退避：`min(30 * 2^(n-1), 1800)` 秒（上限 30 分钟）；手动「立即刷新」忽略退避立即重试
 
 ### 4.2 阈值提醒状态机（`ThresholdEvaluator`）

@@ -50,7 +50,7 @@ final class AppModel {
         self.geminiSessionStore = geminiSessionStore
     }
 
-    /// 启动调度器与系统电源/锁屏监听（幂等，仅首次生效）。
+    /// 启动调度器与系统事件监听（幂等，仅首次生效）。
     func startIfNeeded() async {
         guard !hasStarted else {
             return
@@ -102,6 +102,9 @@ final class AppModel {
             },
             onResume: {
                 await scheduler.resumeAndRefresh()
+            },
+            onClockChange: {
+                await scheduler.systemClockDidChange()
             }
         )
 
