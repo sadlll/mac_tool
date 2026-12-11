@@ -1,13 +1,19 @@
 import Foundation
 
 /// 统一的用量刷新调度器。
-/// 负责定时轮询、睡眠/锁屏暂停与唤醒刷新、按 Provider 独立指数退避、写入共享缓存与触发阈值提醒。
+/// 负责间隔轮询、每日定时、睡眠/锁屏暂停与唤醒刷新、按 Provider 独立指数退避、写入共享缓存与触发阈值提醒。
 public actor UsageScheduler {
+    private struct ActiveRefresh {
+        let task: Task<Void, Never>
+        let coversAllProviders: Bool
+    }
+
     private let providers: [ProviderID: any UsageProvider]
     private let store: SnapshotStore?
     private let backoffPolicy: RetryBackoffPolicy
     private let thresholdEvaluator: ThresholdEvaluator
     private let nowProvider: @Sendable () -> Date
+    private let dailyRefreshSleep: @Sendable (Duration) async throws -> Void
     private let onStateChange: @Sendable (SchedulerState) async -> Void
     private let onAlert: @Sendable (QuotaAlertEvent) async -> Void
     private let onReloadWidgets: @Sendable () async -> Void
@@ -18,7 +24,9 @@ public actor UsageScheduler {
     private var triggeredAlertLevels: [ProviderID: AlertLevel] = [:]
     private var providerGenerations: [ProviderID: UInt64] = [:]
     private var pollingTask: Task<Void, Never>?
-    private var refreshTask: Task<Void, Never>?
+    private var dailyRefreshTask: Task<Void, Never>?
+    private var dailyRefreshSchedule = DailyRefreshSchedule()
+    private var activeRefresh: ActiveRefresh?
     private var immediateRefreshPending = false
 
     /// 初始化统一调度器。
@@ -30,6 +38,7 @@ public actor UsageScheduler {
         backoffPolicy: RetryBackoffPolicy = RetryBackoffPolicy(),
         thresholdEvaluator: ThresholdEvaluator = ThresholdEvaluator(),
         nowProvider: @escaping @Sendable () -> Date = { Date() },
+        dailyRefreshSleep: (@Sendable (Duration) async throws -> Void)? = nil,
         onStateChange: @escaping @Sendable (SchedulerState) async -> Void = { _ in },
         onAlert: @escaping @Sendable (QuotaAlertEvent) async -> Void = { _ in },
         onReloadWidgets: @escaping @Sendable () async -> Void = {}
@@ -45,6 +54,7 @@ public actor UsageScheduler {
         self.backoffPolicy = backoffPolicy
         self.thresholdEvaluator = thresholdEvaluator
         self.nowProvider = nowProvider
+        self.dailyRefreshSleep = dailyRefreshSleep ?? { try await DailyRefreshSchedule.sleep(for: $0) }
         self.onStateChange = onStateChange
         self.onAlert = onAlert
         self.onReloadWidgets = onReloadWidgets
@@ -61,20 +71,23 @@ public actor UsageScheduler {
         state
     }
 
-    /// 启动调度器：先加载本地缓存，再开始定时轮询。
+    /// 启动调度器：先加载本地缓存，再安排间隔轮询和每日定时刷新。
     public func start() async {
         await loadCachedSnapshots()
         await publishState()
         if !state.isPaused {
             restartPollingLoop(immediateRefresh: true)
+            restartDailyRefreshLoop()
         }
     }
 
-    /// 停止调度器并取消后台轮询任务。
+    /// 停止调度器并取消后台刷新任务。
     public func stop() {
         pollingTask?.cancel()
         pollingTask = nil
-        refreshTask?.cancel()
+        dailyRefreshTask?.cancel()
+        dailyRefreshTask = nil
+        activeRefresh?.task.cancel()
         immediateRefreshPending = false
     }
 
@@ -89,7 +102,16 @@ public actor UsageScheduler {
     public func resumeAndRefresh() async {
         state.isPaused = false
         restartPollingLoop(immediateRefresh: true)
+        restartDailyRefreshLoop()
         await publishState()
+    }
+
+    /// 在系统时间或时区变化后，按本地时间重新安排下一次每日定时刷新。
+    public func systemClockDidChange() {
+        guard dailyRefreshTask != nil else {
+            return
+        }
+        restartDailyRefreshLoop()
     }
 
     /// 更新轮询间隔并重新安排下一次定时刷新。
@@ -137,8 +159,8 @@ public actor UsageScheduler {
 
     /// 立即刷新指定 Provider（忽略退避冷却时间，适用于重新登录后立即同步）。
     public func refreshProvider(_ id: ProviderID) async {
-        while let activeTask = refreshTask {
-            await activeTask.value
+        while let activeRefresh {
+            await activeRefresh.task.value
             if state.isPaused || Task.isCancelled {
                 return
             }
@@ -147,7 +169,7 @@ public actor UsageScheduler {
             return
         }
         let task = Task { await runSingleProviderRefresh(id) }
-        refreshTask = task
+        activeRefresh = ActiveRefresh(task: task, coversAllProviders: false)
         await task.value
     }
 
@@ -204,12 +226,30 @@ private extension UsageScheduler {
         }
     }
 
+    func restartDailyRefreshLoop() {
+        dailyRefreshTask?.cancel()
+        dailyRefreshTask = Task { [weak self, nowProvider, dailyRefreshSleep] in
+            await DailyRefreshSchedule.run(now: nowProvider, sleep: dailyRefreshSleep) { [weak self] slot in
+                await self?.performDailyRefresh(for: slot)
+            }
+        }
+    }
+
+    func performDailyRefresh(for slot: DateComponents) async {
+        // 全量刷新进行中可直接合并，单 Provider 刷新结束后仍需执行全量刷新。
+        while !Task.isCancelled, let activeRefresh, !activeRefresh.coversAllProviders {
+            await activeRefresh.task.value
+        }
+        guard !Task.isCancelled, dailyRefreshSchedule.claim(slot) else { return }
+        await performScheduledRefresh()
+    }
+
     func performPendingImmediateRefresh() async {
         guard immediateRefreshPending, !Task.isCancelled else {
             return
         }
-        if let refreshTask, refreshTask.isCancelled {
-            await refreshTask.value
+        if let activeRefresh, activeRefresh.task.isCancelled {
+            await activeRefresh.task.value
         }
         guard !Task.isCancelled, !state.isPaused else {
             return
@@ -219,16 +259,16 @@ private extension UsageScheduler {
     }
 
     func performRefresh(respectBackoff: Bool) async {
-        guard !state.isPaused, !Task.isCancelled, refreshTask == nil else {
+        guard !state.isPaused, !Task.isCancelled, activeRefresh == nil else {
             return
         }
         let task = Task { await refreshProviders(respectBackoff: respectBackoff) }
-        refreshTask = task
+        activeRefresh = ActiveRefresh(task: task, coversAllProviders: true)
         await task.value
     }
 
     func refreshProviders(respectBackoff: Bool) async {
-        defer { refreshTask = nil }
+        defer { activeRefresh = nil }
         guard !Task.isCancelled else {
             return
         }
@@ -256,7 +296,7 @@ private extension UsageScheduler {
     }
 
     func runSingleProviderRefresh(_ id: ProviderID) async {
-        defer { refreshTask = nil }
+        defer { activeRefresh = nil }
         guard !Task.isCancelled else {
             return
         }
