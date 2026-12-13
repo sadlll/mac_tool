@@ -87,13 +87,18 @@ stateDiagram-v2
     Idle --> Running: start() / 加载本地缓存并立即刷新
     Running --> Refreshing: 轮询到期 / 每日定时 / refreshNow()
     Refreshing --> Running: 逐个 Provider 更新缓存 + 触发 WidgetCenter
-    Running --> Paused: 系统睡眠 / 熄屏 / 锁屏
-    Paused --> Running: 系统唤醒 / 亮屏 / 解锁 (立即刷新一次)
+    Running --> DailyOnly: 熄屏或锁屏
+    DailyOnly --> DailyOnly: 每日定时刷新
+    DailyOnly --> Running: 亮屏且解锁 (立即刷新一次)
+    Running --> Paused: 系统睡眠
+    DailyOnly --> Paused: 系统睡眠
+    Paused --> DailyOnly: 唤醒后仍熄屏或锁屏
+    Paused --> Running: 唤醒且亮屏解锁 (立即刷新一次)
     Running --> Stopped: stop()
 ```
 
 - 默认轮询间隔：5 分钟（可选 1 / 5 / 15 / 30 分钟）
-- 应用运行且调度未暂停时，另在 Mac 本地时间 07:00、12:30、18:00 尝试刷新所有具备可用凭据的 Provider。系统时间或时区变化后重算下一时点，跳过已错过的时点，启动和唤醒仍按原流程刷新。
+- 应用运行且 Mac 未进入系统睡眠时（包括熄屏或锁屏期间），另在 Mac 本地时间 07:00、12:30、18:00 尝试刷新所有具备可用凭据的 Provider。系统时间或时区变化后重算下一时点，跳过已错过的时点，启动和唤醒仍按原流程刷新。
 - 调度器在内存中记录最近六个已触发的本地时点，系统时间回拨时跳过重复时点。
 - 每日定时与正在进行的全量刷新合并，若只有单个 Provider 正在刷新则等待结束再执行全量刷新。每日定时遵守各 Provider 的退避规则，并沿用每个 Provider 仅保存最新成功用量快照的缓存契约。
 - 单 Provider 连续失败 `n` 次后进入指数退避：`min(30 * 2^(n-1), 1800)` 秒（上限 30 分钟）；手动「立即刷新」忽略退避立即重试
@@ -138,7 +143,7 @@ stateDiagram-v2
    - `MacToolWidgets.appex` 签名权限满足 `app-sandbox = true` 且无网络权限
 2. **资源占用**：
    - 空闲态 CPU 接近 `0%`（`ps -o %cpu` 验证），Release 包常驻内存 `< 50 MB`
-   - 睡眠/锁屏暂停轮询，唤醒后自动刷新
+   - 熄屏或锁屏暂停间隔轮询，保留每日定时刷新。系统睡眠暂停所有刷新，亮屏且解锁后自动刷新
 3. **功能闭环**：
    - 菜单栏启动即自动拉取 Codex、Antigravity、Cursor 与已登录的 Gemini 实时数据，支持手动「立即刷新」、设置刷新间隔、阈值通知、Gemini 会话管理与开机自启
    - 桌面小组件库可搜到 `mac_tool` 四个小组件，添加后展示准确且可切换圆环/条形样式，Antigravity 可自定义模型分桶

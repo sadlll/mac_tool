@@ -3,6 +3,73 @@ import MacToolCore
 import XCTest
 
 final class UsageSchedulerDailyRefreshTests: XCTestCase {
+    func testDisplaySleepKeepsMorningRefreshWithoutPolling() async throws {
+        let base = try XCTUnwrap(Calendar.current.date(bySettingHour: 6, minute: 59, second: 59, of: Date()))
+        let clock = SchedulerMutableClock(base)
+        let wait = DailyRefreshTestWait()
+        let startup = XCTestExpectation(description: "Startup refresh completed")
+        let codex = SchedulerMockUsageProvider(
+            id: .codex,
+            result: .success(UsageSnapshot(provider: .codex, fetchedAt: base))
+        )
+        let scheduler = UsageScheduler(
+            providers: [codex],
+            store: nil,
+            nowProvider: { clock.now() },
+            dailyRefreshSleep: { try await wait.sleep(for: $0) },
+            onReloadWidgets: {
+                if clock.now() == base {
+                    startup.fulfill()
+                }
+            }
+        )
+        await scheduler.start()
+        await fulfillment(of: [startup, wait.morning], timeout: 2)
+        await scheduler.pausePollingOnly()
+        await scheduler.performScheduledRefresh()
+        let before = await codex.fetchCount
+        XCTAssertEqual(before, 1)
+
+        clock.advance(by: 1)
+        wait.firstTick.yield()
+        await fulfillment(of: [wait.midday], timeout: 2)
+        let after = await codex.fetchCount
+        XCTAssertEqual(after, 2)
+        await scheduler.stop()
+    }
+
+    func testWakeWithDisplayOffRestartsOnlyDailyRefresh() async throws {
+        let base = try XCTUnwrap(Calendar.current.date(bySettingHour: 6, minute: 59, second: 58, of: Date()))
+        let clock = SchedulerMutableClock(base)
+        let wait = DailyRefreshTestWait()
+        let codex = SchedulerMockUsageProvider(
+            id: .codex,
+            result: .success(UsageSnapshot(provider: .codex, fetchedAt: base))
+        )
+        let scheduler = UsageScheduler(
+            providers: [codex],
+            store: nil,
+            nowProvider: { clock.now() },
+            dailyRefreshSleep: { try await wait.sleep(for: $0) }
+        )
+        await scheduler.pausePollingOnly()
+        await fulfillment(of: [wait.replayedMorning], timeout: 2)
+        await scheduler.pause()
+        await fulfillment(of: [wait.cancelledTwoSecondWait], timeout: 2)
+
+        clock.advance(by: 1)
+        await scheduler.pausePollingOnly()
+        await fulfillment(of: [wait.morning], timeout: 2)
+        let before = await codex.fetchCount
+        XCTAssertEqual(before, 0)
+        clock.advance(by: 1)
+        wait.firstTick.yield()
+        await fulfillment(of: [wait.midday], timeout: 2)
+        let after = await codex.fetchCount
+        XCTAssertEqual(after, 1)
+        await scheduler.stop()
+    }
+
     func testDailyRefreshMergesWithAnActiveBatchAndRunsAfterACompletedBatch() async throws {
         let calendar = Calendar.autoupdatingCurrent
         let baseDate = try XCTUnwrap(calendar.date(bySettingHour: 6, minute: 59, second: 59, of: Date()))
@@ -101,6 +168,7 @@ final class UsageSchedulerDailyRefreshTests: XCTestCase {
 private final class DailyRefreshTestWait: Sendable {
     let morning = XCTestExpectation(description: "Waiting one second for 07:00")
     let midday = XCTestExpectation(description: "Waiting for 12:30")
+    let cancelledTwoSecondWait = XCTestExpectation(description: "Daily wait cancelled by sleep")
     let replayedMorning = XCTestExpectation(description: "Waiting two seconds for 07:00 after clock rewind")
     let middayAfterRewind = XCTestExpectation(description: "Waiting for 12:30 after clock rewind")
     let (firstSleep, firstTick) = AsyncStream<Void>.makeStream()
@@ -116,6 +184,9 @@ private final class DailyRefreshTestWait: Sendable {
             replayedMorning.fulfill()
             var iterator = secondSleep.makeAsyncIterator()
             _ = await iterator.next()
+            if Task.isCancelled {
+                cancelledTwoSecondWait.fulfill()
+            }
         case .seconds(19800):
             midday.fulfill()
             try await Task.sleep(for: duration)

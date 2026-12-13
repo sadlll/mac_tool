@@ -11,6 +11,19 @@ final class WorkspacePowerMonitor {
         case screenLocked
     }
 
+    enum Mode: Sendable {
+        case running
+        case dailyOnly
+        case sleeping
+    }
+
+    private var mode: Mode {
+        if pauseReasons.contains(.systemSleep) {
+            return .sleeping
+        }
+        return pauseReasons.isEmpty ? .running : .dailyOnly
+    }
+
     private enum WorkspaceEvent: Sendable {
         case pause(PauseReason)
         case resume(PauseReason)
@@ -24,8 +37,7 @@ final class WorkspacePowerMonitor {
 
     /// 开始监听电源、锁屏、系统时间与时区通知。
     func start(
-        onPause: @escaping @Sendable () async -> Void,
-        onResume: @escaping @Sendable () async -> Void,
+        onModeChange: @escaping @Sendable (Mode) async -> Void,
         onClockChange: @escaping @Sendable () async -> Void
     ) {
         stop()
@@ -37,7 +49,7 @@ final class WorkspacePowerMonitor {
                 guard let self, !Task.isCancelled else {
                     break
                 }
-                let wasPaused = !pauseReasons.isEmpty
+                let previousMode = mode
                 switch event {
                 case let .pause(reason):
                     Self.logger.info("收到系统暂停事件：\(reason.rawValue, privacy: .public)")
@@ -49,13 +61,8 @@ final class WorkspacePowerMonitor {
                     await onClockChange()
                     continue
                 }
-                let isPaused = !pauseReasons.isEmpty
-                if wasPaused != isPaused {
-                    if isPaused {
-                        await onPause()
-                    } else {
-                        await onResume()
-                    }
+                if mode != previousMode {
+                    await onModeChange(mode)
                 }
             }
         }

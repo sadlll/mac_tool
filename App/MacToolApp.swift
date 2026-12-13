@@ -96,19 +96,26 @@ final class AppModel {
             await notificationService.requestAuthorizationIfNeeded()
         }
 
+        observePowerChanges(for: scheduler)
+        await scheduler.start()
+    }
+
+    private func observePowerChanges(for scheduler: UsageScheduler) {
         powerMonitor.start(
-            onPause: {
-                await scheduler.pause()
-            },
-            onResume: {
-                await scheduler.resumeAndRefresh()
+            onModeChange: { mode in
+                switch mode {
+                case .running:
+                    await scheduler.resumeAndRefresh()
+                case .dailyOnly:
+                    await scheduler.pausePollingOnly()
+                case .sleeping:
+                    await scheduler.pause()
+                }
             },
             onClockChange: {
                 await scheduler.systemClockDidChange()
             }
         )
-
-        await scheduler.start()
     }
 
     /// 立即手动刷新所有已接入的服务。

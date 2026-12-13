@@ -41,7 +41,7 @@ public struct ProviderRuntimeState: Equatable, Sendable {
 public struct SchedulerState: Equatable, Sendable {
     /// 各服务状态字典（按服务隔离）。
     public var providers: [ProviderID: ProviderRuntimeState]
-    /// 是否处于暂停状态（如系统睡眠或锁屏）。
+    /// 间隔轮询是否暂停。仅熄屏或锁屏时仍可执行每日定时刷新。
     public var isPaused: Bool
     /// 是否正在执行刷新。
     public var isRefreshing: Bool
@@ -59,5 +59,20 @@ public struct SchedulerState: Equatable, Sendable {
         self.isPaused = isPaused
         self.isRefreshing = isRefreshing
         self.lastUpdatedAt = lastUpdatedAt
+    }
+}
+
+extension SchedulerState {
+    static func initial() -> Self {
+        Self(providers: ProviderID.allCases.reduce(into: [:]) {
+            $0[$1] = ProviderRuntimeState(provider: $1)
+        })
+    }
+
+    mutating func restore(_ cached: [ProviderID: UsageSnapshot]) {
+        for (id, snapshot) in cached {
+            providers[id, default: ProviderRuntimeState(provider: id)].snapshot = snapshot
+        }
+        lastUpdatedAt = cached.values.map(\.fetchedAt).max()
     }
 }
