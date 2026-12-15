@@ -14,6 +14,7 @@ public actor UsageScheduler {
     private let thresholdEvaluator: ThresholdEvaluator
     private let nowProvider: @Sendable () -> Date
     private let dailyRefreshSleep: @Sendable (Duration) async throws -> Void
+    private let morningRequest: @Sendable () async -> Bool
     private let onStateChange: @Sendable (SchedulerState) async -> Void
     private let onAlert: @Sendable (QuotaAlertEvent) async -> Void
     private let onReloadWidgets: @Sendable () async -> Void
@@ -39,6 +40,7 @@ public actor UsageScheduler {
         thresholdEvaluator: ThresholdEvaluator = ThresholdEvaluator(),
         nowProvider: @escaping @Sendable () -> Date = { Date() },
         dailyRefreshSleep: (@Sendable (Duration) async throws -> Void)? = nil,
+        morningRequest: @escaping @Sendable () async -> Bool = { false },
         onStateChange: @escaping @Sendable (SchedulerState) async -> Void = { _ in },
         onAlert: @escaping @Sendable (QuotaAlertEvent) async -> Void = { _ in },
         onReloadWidgets: @escaping @Sendable () async -> Void = {}
@@ -51,6 +53,7 @@ public actor UsageScheduler {
         self.thresholdEvaluator = thresholdEvaluator
         self.nowProvider = nowProvider
         self.dailyRefreshSleep = dailyRefreshSleep ?? { try await DailyRefreshSchedule.sleep(for: $0) }
+        self.morningRequest = morningRequest
         self.onStateChange = onStateChange
         self.onAlert = onAlert
         self.onReloadWidgets = onReloadWidgets
@@ -232,14 +235,15 @@ private extension UsageScheduler {
     }
 
     func performDailyRefresh(for slot: DateComponents) async {
-        // 全量刷新进行中可直接合并，单 Provider 刷新结束后仍需执行全量刷新。
+        guard !Task.isCancelled, dailyRefreshSchedule.claim(slot) else { return }
+        let requested = slot.hour == 7 ? await morningRequest() : false
+        // 消息发送前开始的查询不能反映本次用量。
         while !Task.isCancelled, let activeRefresh {
-            if activeRefresh.coversAllProviders, !activeRefresh.task.isCancelled {
+            if !requested, activeRefresh.coversAllProviders, !activeRefresh.task.isCancelled {
                 break
             }
             await activeRefresh.task.value
         }
-        guard !Task.isCancelled, dailyRefreshSchedule.claim(slot) else { return }
         await performRefresh(respectBackoff: true, isDaily: true)
     }
 
@@ -322,9 +326,7 @@ private extension UsageScheduler {
         }
 
         let credentialStatus = await provider.detectCredential()
-        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
-            return false
-        }
+        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else { return false }
         runtime.credentialStatus = credentialStatus
         guard credentialStatus.isAvailable else {
             runtime.lastError = nil
@@ -372,15 +374,11 @@ private extension UsageScheduler {
     }
 
     func saveAndEvaluateAlert(_ snapshot: UsageSnapshot, for id: ProviderID, generation: UInt64) async -> Bool {
-        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
-            return false
-        }
+        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else { return false }
         if let store {
             try? await store.save(snapshot)
         }
-        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
-            return false
-        }
+        guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else { return false }
         let evaluation = thresholdEvaluator.evaluate(
             snapshot: snapshot,
             settings: alertSettings,

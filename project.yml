@@ -108,6 +108,7 @@ targets:
     platform: macOS
     sources:
       - App/Update/WidgetUpgradeRecovery.swift
+      - App/Scheduling/MorningRequest.swift
       - Widgets/WidgetResetSchedule.swift
       - Widgets/WidgetDesignComponents.swift
       - Widgets/ProviderQuotaEntry.swift

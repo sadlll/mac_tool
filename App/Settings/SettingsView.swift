@@ -67,6 +67,8 @@ struct SettingsView: View {
             Text("系统睡眠或锁屏时会自动暂停轮询，唤醒后立即刷新一次。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            MorningRequestSection()
         }
         .formStyle(.grouped)
     }

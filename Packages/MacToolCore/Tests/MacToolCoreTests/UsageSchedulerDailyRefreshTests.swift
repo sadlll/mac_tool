@@ -7,6 +7,8 @@ final class UsageSchedulerDailyRefreshTests: XCTestCase {
         let base = try XCTUnwrap(Calendar.current.date(bySettingHour: 6, minute: 59, second: 59, of: Date()))
         let clock = SchedulerMutableClock(base)
         let wait = DailyRefreshTestWait()
+        let message = XCTestExpectation(description: "07:00 model message before usage lookup")
+        message.assertForOverFulfill = true
         let startup = XCTestExpectation(description: "Startup refresh completed")
         let codex = SchedulerMockUsageProvider(
             id: .codex,
@@ -17,6 +19,12 @@ final class UsageSchedulerDailyRefreshTests: XCTestCase {
             store: nil,
             nowProvider: { clock.now() },
             dailyRefreshSleep: { try await wait.sleep(for: $0) },
+            morningRequest: {
+                let count = await codex.fetchCount
+                XCTAssertEqual(count, 1)
+                message.fulfill()
+                return true
+            },
             onReloadWidgets: {
                 if clock.now() == base {
                     startup.fulfill()
@@ -32,7 +40,7 @@ final class UsageSchedulerDailyRefreshTests: XCTestCase {
 
         clock.advance(by: 1)
         wait.firstTick.yield()
-        await fulfillment(of: [wait.midday], timeout: 2)
+        await fulfillment(of: [message, wait.midday], timeout: 2)
         let after = await codex.fetchCount
         XCTAssertEqual(after, 2)
         await scheduler.stop()
