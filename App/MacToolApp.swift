@@ -78,6 +78,7 @@ final class AppModel {
             store: store,
             refreshInterval: settings.refreshInterval,
             alertSettings: settings.alertSettings,
+            morningRequest: { await MorningRequest.run() },
             onStateChange: { @MainActor [weak self] newState in
                 self?.schedulerState = newState
             },
