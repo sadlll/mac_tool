@@ -267,7 +267,7 @@ final class UsageSchedulerTests: XCTestCase {
         XCTAssertFalse(state.isRefreshing)
     }
 
-    func testResumeRefreshSurvivesAnIntervalChangeDuringCancellation() async {
+    func testResumeRefreshSurvivesRepeatedResumeDuringCancellation() async {
         let began = XCTestExpectation(description: "First fetch began")
         let resumed = XCTestExpectation(description: "Resume produced a snapshot")
         let codex = SchedulerSuspendedUsageProvider { began.fulfill() }
@@ -281,7 +281,7 @@ final class UsageSchedulerTests: XCTestCase {
         await fulfillment(of: [began], timeout: 2)
         await scheduler.pause()
         await scheduler.resumeAndRefresh()
-        await scheduler.updateRefreshInterval(.oneMinute)
+        await scheduler.resumeAndRefresh()
         await codex.finishFirstFetch()
         await fulfillment(of: [resumed], timeout: 2)
         await scheduler.stop()

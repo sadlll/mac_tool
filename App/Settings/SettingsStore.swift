@@ -4,12 +4,11 @@ import Observation
 import os
 import ServiceManagement
 
-/// 应用偏好设置存储，仅保存刷新间隔、提醒阈值与开机自启，不存储任何凭据。
+/// 应用偏好设置存储，仅保存提醒阈值与开机自启，不存储任何凭据。
 @MainActor
 @Observable
 final class SettingsStore {
     private enum Keys {
-        static let refreshInterval = "settings.refreshInterval"
         static let alertEnabled = "settings.alert.enabled"
         static let warningPercentage = "settings.alert.warningPercentage"
         static let criticalPercentage = "settings.alert.criticalPercentage"
@@ -17,13 +16,6 @@ final class SettingsStore {
 
     private static let logger = Logger(subsystem: "com.sadlll.mac-tool", category: "Settings")
     private let defaults: UserDefaults
-
-    /// 轮询刷新间隔。
-    var refreshInterval: RefreshInterval {
-        didSet {
-            defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
-        }
-    }
 
     /// 阈值提醒配置。
     var alertSettings: AlertThresholdSettings {
@@ -42,9 +34,6 @@ final class SettingsStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-
-        let savedInterval = defaults.integer(forKey: Keys.refreshInterval)
-        refreshInterval = RefreshInterval(rawValue: savedInterval) ?? .fiveMinutes
 
         let alertEnabled = defaults.object(forKey: Keys.alertEnabled) as? Bool ?? true
         let warning = defaults.object(forKey: Keys.warningPercentage) as? Double ?? 80

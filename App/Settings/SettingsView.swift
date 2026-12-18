@@ -53,16 +53,9 @@ struct SettingsView: View {
                     .foregroundStyle(.red)
             }
 
-            Picker("刷新间隔", selection: $settings.refreshInterval) {
-                ForEach(RefreshInterval.allCases) { interval in
-                    Text(interval.displayName).tag(interval)
-                }
-            }
-            .onChange(of: settings.refreshInterval) { _, newValue in
-                Task {
-                    await model.applyRefreshInterval(newValue)
-                }
-            }
+            Text("各服务每 5 分钟刷新一次。检测到额度消耗后，每分钟刷新一次，连续 10 分钟未检测到新消耗后恢复。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             Text("系统睡眠或锁屏时会自动暂停轮询，唤醒后立即刷新一次。")
                 .font(.caption)
