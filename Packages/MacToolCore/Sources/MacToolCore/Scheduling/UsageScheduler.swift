@@ -19,7 +19,7 @@ public actor UsageScheduler {
     private let onAlert: @Sendable (QuotaAlertEvent) async -> Void
     private let onReloadWidgets: @Sendable () async -> Void
 
-    private var refreshInterval: RefreshInterval
+    private var polling = AdaptivePolling()
     private var alertSettings: AlertThresholdSettings
     private var state = SchedulerState.initial()
     private var triggeredAlertLevels: [ProviderID: AlertLevel] = [:]
@@ -34,7 +34,6 @@ public actor UsageScheduler {
     public init(
         providers: [any UsageProvider],
         store: SnapshotStore?,
-        refreshInterval: RefreshInterval = .fiveMinutes,
         alertSettings: AlertThresholdSettings = AlertThresholdSettings(),
         backoffPolicy: RetryBackoffPolicy = RetryBackoffPolicy(),
         thresholdEvaluator: ThresholdEvaluator = ThresholdEvaluator(),
@@ -47,7 +46,6 @@ public actor UsageScheduler {
     ) {
         self.providers = providers.reduce(into: [:]) { $0[$1.id] = $1 }
         self.store = store
-        self.refreshInterval = refreshInterval
         self.alertSettings = alertSettings
         self.backoffPolicy = backoffPolicy
         self.thresholdEvaluator = thresholdEvaluator
@@ -120,17 +118,6 @@ public actor UsageScheduler {
         restartDailyRefreshLoop()
     }
 
-    /// 更新轮询间隔并重新安排下一次定时刷新。
-    public func updateRefreshInterval(_ interval: RefreshInterval) {
-        guard refreshInterval != interval else {
-            return
-        }
-        refreshInterval = interval
-        if !state.isPaused, pollingTask != nil {
-            restartPollingLoop(immediateRefresh: false)
-        }
-    }
-
     /// 更新阈值提醒配置。
     public func updateAlertSettings(_ settings: AlertThresholdSettings) {
         alertSettings = settings
@@ -160,7 +147,9 @@ public actor UsageScheduler {
 
     /// 立即手动刷新所有已注册的 Provider（忽略退避冷却时间）。
     public func refreshNow() async {
+        await waitForPartialRefresh()
         await performRefresh(respectBackoff: false)
+        reschedulePolling()
     }
 
     /// 立即刷新指定 Provider（忽略退避冷却时间，适用于重新登录后立即同步）。
@@ -171,17 +160,14 @@ public actor UsageScheduler {
                 return
             }
         }
-        guard !state.isPaused, !Task.isCancelled else {
-            return
-        }
-        let task = Task { await runSingleProviderRefresh(id) }
-        activeRefresh = ActiveRefresh(task: task, coversAllProviders: false)
-        await task.value
+        await performRefresh(respectBackoff: false, selection: [id])
+        reschedulePolling()
     }
 
     /// 清除指定 Provider 的运行时状态、告警等级与共享缓存快照（例如退出登录时调用）。
     public func clearProviderState(for id: ProviderID) async {
         providerGenerations[id, default: 0] &+= 1
+        polling.clear(id, at: nowProvider())
         triggeredAlertLevels.removeValue(forKey: id)
         state.providers[id] = ProviderRuntimeState(provider: id, credentialStatus: .missing)
         state.lastUpdatedAt = state.providers.values.compactMap(\.snapshot?.fetchedAt).max()
@@ -190,6 +176,12 @@ public actor UsageScheduler {
         }
         await publishState()
         await onReloadWidgets()
+    }
+
+    func performDueRefresh() async {
+        let due = polling.dueProviders(at: nowProvider())
+        guard !due.isEmpty else { return }
+        await performRefresh(respectBackoff: true, selection: due)
     }
 
     /// 执行一次定时刷新（遵守各 Provider 的指数退避冷却时间）。
@@ -208,14 +200,27 @@ private extension UsageScheduler {
             }
             await performPendingImmediateRefresh()
             while !Task.isCancelled {
-                let interval = await refreshInterval.seconds
+                let interval = await nextPollingDelay()
                 do {
                     try await Task.sleep(for: .seconds(interval))
                 } catch {
                     break
                 }
-                await performScheduledRefresh()
+                await performDueRefresh()
             }
+        }
+    }
+
+    func nextPollingDelay() async -> TimeInterval {
+        while let activeRefresh, !Task.isCancelled {
+            await activeRefresh.task.value
+        }
+        return polling.delay(at: nowProvider())
+    }
+
+    func reschedulePolling() {
+        if pollingTask != nil, !state.isPaused {
+            restartPollingLoop(immediateRefresh: false)
         }
     }
 
@@ -238,22 +243,23 @@ private extension UsageScheduler {
         guard !Task.isCancelled, dailyRefreshSchedule.claim(slot) else { return }
         let requested = slot.hour == 7 ? await morningRequest() : false
         // 消息发送前开始的查询不能反映本次用量。
+        await waitForPartialRefresh(requireNewFetch: requested)
+        await performRefresh(respectBackoff: true, isDaily: true)
+        reschedulePolling()
+    }
+
+    func waitForPartialRefresh(requireNewFetch: Bool = false) async {
         while !Task.isCancelled, let activeRefresh {
-            if !requested, activeRefresh.coversAllProviders, !activeRefresh.task.isCancelled {
+            if !requireNewFetch, activeRefresh.coversAllProviders, !activeRefresh.task.isCancelled {
                 break
             }
             await activeRefresh.task.value
         }
-        await performRefresh(respectBackoff: true, isDaily: true)
     }
 
     func performPendingImmediateRefresh() async {
-        guard immediateRefreshPending, !Task.isCancelled else {
-            return
-        }
-        if let activeRefresh, activeRefresh.task.isCancelled {
-            await activeRefresh.task.value
-        }
+        guard immediateRefreshPending, !Task.isCancelled else { return }
+        await waitForPartialRefresh()
         guard !Task.isCancelled, !state.isPaused else {
             return
         }
@@ -261,16 +267,17 @@ private extension UsageScheduler {
         await performScheduledRefresh()
     }
 
-    func performRefresh(respectBackoff: Bool, isDaily: Bool = false) async {
+    func performRefresh(respectBackoff: Bool, isDaily: Bool = false, selection: Set<ProviderID>? = nil) async {
         guard isDaily || !state.isPaused, !Task.isCancelled, activeRefresh == nil else {
             return
         }
-        let task = Task { await refreshProviders(respectBackoff: respectBackoff) }
-        activeRefresh = ActiveRefresh(task: task, coversAllProviders: true)
+        let ids = ProviderID.allCases.filter { selection?.contains($0) ?? true }
+        let task = Task { await refreshProviders(ids, respectBackoff: respectBackoff) }
+        activeRefresh = ActiveRefresh(task: task, coversAllProviders: ids.count == ProviderID.allCases.count)
         await task.value
     }
 
-    func refreshProviders(respectBackoff: Bool) async {
+    func refreshProviders(_ ids: [ProviderID], respectBackoff: Bool) async {
         defer { activeRefresh = nil }
         guard !Task.isCancelled else {
             return
@@ -282,7 +289,7 @@ private extension UsageScheduler {
         var didUpdateAnySnapshot = false
 
         // 顺序遍历各 Provider，避免使用 async let 混排必需与可选任务，且严格隔离单点故障。
-        for id in ProviderID.allCases {
+        for id in ids {
             guard !Task.isCancelled else {
                 break
             }
@@ -290,25 +297,17 @@ private extension UsageScheduler {
             didUpdateAnySnapshot = didUpdateAnySnapshot || updated
         }
 
+        // 同一轮的服务以共同的结束时间计算到期时间，避免因响应时差反复唤醒。
+        if !Task.isCancelled {
+            let finished = nowProvider()
+            for id in ids {
+                polling.schedule(id, at: finished, retryAt: state.providers[id]?.nextRetryAt)
+            }
+        }
         state.isRefreshing = false
         await publishState()
 
         if didUpdateAnySnapshot {
-            await onReloadWidgets()
-        }
-    }
-
-    func runSingleProviderRefresh(_ id: ProviderID) async {
-        defer { activeRefresh = nil }
-        guard !Task.isCancelled else {
-            return
-        }
-        state.isRefreshing = true
-        await publishState()
-        let updated = await refreshSingleProvider(id, now: nowProvider(), respectBackoff: false)
-        state.isRefreshing = false
-        await publishState()
-        if updated {
             await onReloadWidgets()
         }
     }
@@ -342,6 +341,7 @@ private extension UsageScheduler {
             guard !Task.isCancelled, providerGenerations[id, default: 0] == generation else {
                 return false
             }
+            polling.observe(snapshot, previous: runtime.snapshot, at: nowProvider())
             runtime.snapshot = snapshot
             runtime.lastError = nil
             runtime.lastErrorMessage = nil

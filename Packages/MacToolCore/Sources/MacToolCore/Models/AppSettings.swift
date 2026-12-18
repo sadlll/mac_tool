@@ -1,41 +1,5 @@
 import Foundation
 
-/// 定时轮询刷新间隔选项。
-public enum RefreshInterval: Int, CaseIterable, Codable, Identifiable, Sendable {
-    /// 每 1 分钟刷新一次。
-    case oneMinute = 60
-    /// 每 5 分钟刷新一次（默认）。
-    case fiveMinutes = 300
-    /// 每 15 分钟刷新一次。
-    case fifteenMinutes = 900
-    /// 每 30 分钟刷新一次。
-    case thirtyMinutes = 1800
-
-    /// 唯一标识（秒数）。
-    public var id: Int {
-        rawValue
-    }
-
-    /// 间隔秒数。
-    public var seconds: TimeInterval {
-        TimeInterval(rawValue)
-    }
-
-    /// 中文展示名称。
-    public var displayName: String {
-        switch self {
-        case .oneMinute:
-            "1 分钟"
-        case .fiveMinutes:
-            "5 分钟"
-        case .fifteenMinutes:
-            "15 分钟"
-        case .thirtyMinutes:
-            "30 分钟"
-        }
-    }
-}
-
 /// 额度阈值提醒配置。
 public struct AlertThresholdSettings: Equatable, Codable, Sendable {
     /// 是否开启本地提醒通知。

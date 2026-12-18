@@ -76,7 +76,6 @@ final class AppModel {
                 GeminiProvider(sessionStore: geminiSessionStore),
             ],
             store: store,
-            refreshInterval: settings.refreshInterval,
             alertSettings: settings.alertSettings,
             morningRequest: { await MorningRequest.run() },
             onStateChange: { @MainActor [weak self] newState in
@@ -127,11 +126,6 @@ final class AppModel {
     /// 重新检测本机各服务的登录凭据。
     func detectCredentials() async {
         await scheduler?.detectAllCredentials()
-    }
-
-    /// 将刷新间隔变更同步到调度器。
-    func applyRefreshInterval(_ interval: RefreshInterval) async {
-        await scheduler?.updateRefreshInterval(interval)
     }
 
     /// 将阈值提醒变更同步到调度器。
